@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Entrar · docs by and</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#F3F2EE">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+</head>
+<body class="gate">
+<main class="gw">
+  <span class="wm">docs<i>by and</i></span>
+  <h1>Pasa, es tu<br>mesa de papeles</h1>
+  <p class="note">Esta app es privada. Escribe el código de invitación que te dieron.</p>
+  <form id="f" autocomplete="off">
+    <label class="fl">Código de invitación
+      <input id="c" name="code" required autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="p. ej. tinta-sello-42">
+    </label>
+    <p id="err" class="err" role="alert" hidden></p>
+    <button class="btn p" id="b">Entrar</button>
+  </form>
+  <p class="note small">Tus documentos no salen de tu dispositivo. El código solo abre la puerta.</p>
+</main>
+<script type="module" src="/src/acceso.js"></script>
+</body>
+</html>
