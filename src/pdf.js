@@ -157,7 +157,7 @@ export async function exportPdf(d) {
     for (const n of p.ann || []) {
       if (n.t === 'hl') {
         const [x, y] = mapPt(n.x / 100, (n.y + n.h) / 100, r0, W, H);
-        page.drawRectangle({ x, y, width: n.w / 100 * dW, height: n.h / 100 * dH, rotate: degrees(r0), color: rgb(1, .84, .04), opacity: .45, blendMode: BlendMode.Multiply });
+        page.drawRectangle({ x, y, width: n.w / 100 * dW, height: n.h / 100 * dH, rotate: degrees(r0), color: n.c ? hex(n.c) : rgb(1, .84, .04), opacity: .45, blendMode: BlendMode.Multiply });
       } else if (n.t === 'pen') {
         const pts = n.pts.map(q => mapPt(q[0] / 100, q[1] / 100, r0, W, H));
         const path = pts.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(2) + ' ' + (H - q[1]).toFixed(2)).join(' ');
@@ -175,8 +175,8 @@ export async function exportPdf(d) {
         lines.forEach((line, i) => {
           const top = n.y / 100 * dH + size * (1.2 * i + 0.95);
           const [x, y] = mapPt(n.x / 100, top / dH, r0, W, H);
-          try { page.drawText(line, { x, y, size, font, color: hex(TXT_COLOR), rotate: degrees(r0) }); }
-          catch { page.drawText(line.replace(/[^\x20-\x7EÀ-ÿ€]/g, '?'), { x, y, size, font, color: hex(TXT_COLOR), rotate: degrees(r0) }); }
+          try { page.drawText(line, { x, y, size, font, color: hex(n.c || TXT_COLOR), rotate: degrees(r0) }); }
+          catch { page.drawText(line.replace(/[^\x20-\x7EÀ-ÿ€]/g, '?'), { x, y, size, font, color: hex(n.c || TXT_COLOR), rotate: degrees(r0) }); }
         });
       }
     }

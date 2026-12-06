@@ -22,10 +22,12 @@ function homography(dst, src) {
 }
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+// Tamaño real de una imagen, un vídeo o un lienzo.
+export const dims = s => [s.naturalWidth || s.videoWidth || s.width, s.naturalHeight || s.videoHeight || s.height];
 
 // corners: [[x%,y%]...] en orden arriba-izq, arriba-der, abajo-der, abajo-izq
 export function warp(img, corners, maxSide = 2200) {
-  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const [iw, ih] = dims(img);
   const P = corners.map(c => [c[0] / 100 * iw, c[1] / 100 * ih]);
   let W = Math.max(dist(P[0], P[1]), dist(P[3], P[2])), H = Math.max(dist(P[0], P[3]), dist(P[1], P[2]));
   const k = Math.min(1, maxSide / Math.max(W, H)); W = Math.round(W * k); H = Math.round(H * k);
@@ -109,8 +111,9 @@ export const canvasToBlob = (c, type = 'image/jpeg', q = .88) => new Promise(r =
 
 // Detección sencilla de bordes del papel: busca la zona clara más grande.
 export function autoCorners(img) {
-  const S = 160, k = S / Math.max(img.naturalWidth, img.naturalHeight);
-  const w = Math.max(8, Math.round(img.naturalWidth * k)), h = Math.max(8, Math.round(img.naturalHeight * k));
+  const [nw, nh] = dims(img); if (!nw || !nh) return null;
+  const S = 160, k = S / Math.max(nw, nh);
+  const w = Math.max(8, Math.round(nw * k)), h = Math.max(8, Math.round(nh * k));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0, w, h);
   const d = ctx.getImageData(0, 0, w, h).data, L = new Float32Array(w * h);
@@ -140,4 +143,13 @@ export function autoCorners(img) {
   const area = Math.abs((cs[0][0] * cs[1][1] - cs[1][0] * cs[0][1]) + (cs[1][0] * cs[2][1] - cs[2][0] * cs[1][1]) + (cs[2][0] * cs[3][1] - cs[3][0] * cs[2][1]) + (cs[3][0] * cs[0][1] - cs[0][0] * cs[3][1])) / 2;
   if (area < 1500) return null;
   return cs;
+}
+
+// Gira un lienzo en pasos de 90°.
+export function rotateCanvas(c, deg) {
+  deg = ((deg % 360) + 360) % 360; if (!deg) return c;
+  const o = document.createElement('canvas'), odd = deg % 180 !== 0;
+  o.width = odd ? c.height : c.width; o.height = odd ? c.width : c.height;
+  const x = o.getContext('2d'); x.translate(o.width / 2, o.height / 2); x.rotate(deg * Math.PI / 180); x.drawImage(c, -c.width / 2, -c.height / 2);
+  return o;
 }
