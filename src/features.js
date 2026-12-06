@@ -50,7 +50,7 @@ function svgRepl(n, W, H) {
     const a = 'x="' + n.x0 * W + '" y="' + n.y0 * H + '" width="' + (n.x1 - n.x0) * W + '" height="' + (n.y1 - n.y0) * H + '"';
     s += n.patch ? '<image href="' + n.patch + '" ' + a + ' preserveAspectRatio="none"/>' : '<rect ' + a + ' fill="' + (n.bg || '#fff') + '"/>';
   }
-  if (n.v) {
+  if (n.v && !n.raster) {
     const bx = n.bx * W, by = n.by * H;
     s += '<text x="' + bx + '" y="' + by + '" font-size="' + n.fs * W + '" font-family="' + fam(n.font) + '" fill="' + (n.color || '#000') + '"' + (n.ang ? ' transform="rotate(' + n.ang + ' ' + bx + ' ' + by + ')"' : '') + ' style="white-space:pre">' + esc(n.v) + '</text>';
   }
@@ -146,25 +146,80 @@ function cut(R, x, y, w, h) {
   w = clamp(Math.ceil(w), 1, R.width - x); h = clamp(Math.ceil(h), 1, R.height - y);
   const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(R, x, y, w, h, 0, 0, w, h); return c;
 }
-// Rellena la zona con el papel de alrededor (interpolando entre el borde de arriba y el de abajo).
-function inpaint(R, b, bg) {
+// Quita solo las letras de la línea y rellena esos píxeles con el papel de alrededor.
+// Lo que no es tinta se queda tal cual, así el parche no tiene bordes.
+// R: página en píxeles; box: zona del parche (px); lb: caja de la línea (px).
+// Devuelve { canvas, ink: color de la tinta, blur }.
+function eraseInk(R, box, lb) {
   const W = R.width, H = R.height, ctx = R.getContext('2d', { willReadFrequently: true });
-  const x0 = clamp(Math.floor(b[0]), 0, W - 1), y0 = clamp(Math.floor(b[1]), 0, H - 1), x1 = clamp(Math.ceil(b[2]), x0 + 1, W), y1 = clamp(Math.ceil(b[3]), y0 + 1, H);
-  const w = x1 - x0, h = y1 - y0;
-  const band = yy => {
-    yy = clamp(yy, 0, H - 3); const d = ctx.getImageData(x0, yy, w, 3).data, o = new Float32Array(w * 3);
-    for (let x = 0; x < w; x++) {
-      for (let c = 0; c < 3; c++) o[x * 3 + c] = (d[x * 4 + c] + d[(w + x) * 4 + c] + d[(2 * w + x) * 4 + c]) / 3;
-      if (Math.abs(o[x * 3] - bg[0]) + Math.abs(o[x * 3 + 1] - bg[1]) + Math.abs(o[x * 3 + 2] - bg[2]) > 90) { o[x * 3] = bg[0]; o[x * 3 + 1] = bg[1]; o[x * 3 + 2] = bg[2]; }
+  const x0 = clamp(Math.floor(box[0]), 0, W - 1), y0 = clamp(Math.floor(box[1]), 0, H - 1), x1 = clamp(Math.ceil(box[2]), x0 + 1, W), y1 = clamp(Math.ceil(box[3]), y0 + 1, H);
+  const w = x1 - x0, h = y1 - y0, img = ctx.getImageData(x0, y0, w, h), d = img.data, n = w * h;
+  const L = new Float32Array(n); for (let i = 0; i < n; i++) L[i] = .299 * d[i * 4] + .587 * d[i * 4 + 1] + .114 * d[i * 4 + 2];
+  // la línea dentro del parche (+2 px)
+  const lx0 = clamp(Math.floor(lb[0] - x0 - 2), 0, w), lx1 = clamp(Math.ceil(lb[2] - x0 + 2), 0, w), ly0 = clamp(Math.floor(lb[1] - y0 - 2), 0, h), ly1 = clamp(Math.ceil(lb[3] - y0 + 2), 0, h);
+  // papel local: luminancia clara de cada columna (percentil alto), suavizada
+  const paper = new Float32Array(w);
+  for (let x = 0; x < w; x++) { const col = []; for (let y = 0; y < h; y++) col.push(L[y * w + x]); col.sort((a, b) => a - b); paper[x] = col[Math.floor(col.length * .8)]; }
+  const pap = new Float32Array(w); for (let x = 0; x < w; x++) { let t = 0, c = 0; for (let k = -12; k <= 12; k++) { const xx = x + k; if (xx >= 0 && xx < w) { t += paper[xx]; c++; } } pap[x] = t / c; }
+  // contraste tinta/papel dentro de la línea -> umbral de Otsu sobre la diferencia
+  const hist = new Array(256).fill(0); let tot = 0;
+  for (let y = ly0; y < ly1; y++) for (let x = lx0; x < lx1; x++) { hist[clamp(Math.round(pap[x] - L[y * w + x]), 0, 255)]++; tot++; }
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sB = 0, wB = 0, best = 0, thr = 40;
+  for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = tot - wB; if (!wF) break; sB += t * hist[t]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF); if (v > best) { best = v; thr = t; } }
+  thr = Math.max(14, thr * .55); // incluye el borde suave de las letras
+  const m = new Uint8Array(n);
+  for (let y = ly0; y < ly1; y++) for (let x = lx0; x < lx1; x++) if (pap[x] - L[y * w + x] > thr) m[y * w + x] = 1;
+  // tinta: media de los píxeles más oscuros; nitidez: cuánto borde suave hay
+  const inkPx = []; let core = 0, soft = 0, maxd = 0;
+  for (let i = 0; i < n; i++) if (m[i]) { const dd = pap[i % w] - L[i]; inkPx.push([dd, i]); if (dd > maxd) maxd = dd; }
+  for (const [dd] of inkPx) { if (dd > maxd * .8) core++; else soft++; }
+  inkPx.sort((a, b) => b[0] - a[0]);
+  const top = inkPx.slice(0, Math.max(1, Math.floor(inkPx.length * .15)));
+  const ink = inkPx.length ? '#' + [0, 1, 2].map(c => Math.round(top.reduce((t, q) => t + d[q[1] * 4 + c], 0) / top.length).toString(16).padStart(2, '0')).join('') : '#222222';
+  // ensanchar la máscara para no dejar halo
+  const r = Math.max(1, Math.round((lb[3] - lb[1]) * .05));
+  const mk = m.slice();
+  for (let k = 0; k < r; k++) { const src = mk.slice(); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (!src[i] && (src[i - 1] || src[i + 1] || src[i - w] || src[i + w])) mk[i] = 1; } }
+  // ruido del papel (desviación de los píxeles conocidos respecto a su vecino)
+  let nv = 0, nc = 0; for (let i = w + 1; i < n; i += 7) if (!mk[i] && !mk[i - 1]) { const dv = L[i] - L[i - 1]; nv += dv * dv; nc++; }
+  const noise = Math.min(8, Math.sqrt(nc ? nv / nc / 2 : 4));
+  // relleno: mezcla de interpolación vertical y horizontal entre los píxeles conocidos más cercanos
+  const out = new Uint8ClampedArray(d);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (!mk[i]) continue;
+    let u = y, dn = y, l = x, rr = x;
+    while (u >= 0 && mk[u * w + x]) u--; while (dn < h && mk[dn * w + x]) dn++;
+    while (l >= 0 && mk[y * w + l]) l--; while (rr < w && mk[y * w + rr]) rr++;
+    const gauss = (Math.random() + Math.random() + Math.random() - 1.5) * noise;
+    for (let c = 0; c < 3; c++) {
+      let vs = 0, vw = 0;
+      if (u >= 0 && dn < h) { const t = (y - u) / (dn - u), wv = 1 / (dn - u); vs += (d[(u * w + x) * 4 + c] * (1 - t) + d[(dn * w + x) * 4 + c] * t) * wv; vw += wv; }
+      else if (u >= 0 || dn < h) { const yy = u >= 0 ? u : dn, wv = .5 / Math.abs(yy - y); vs += d[(yy * w + x) * 4 + c] * wv; vw += wv; }
+      if (l >= 0 && rr < w) { const t = (x - l) / (rr - l), wh = 1 / (rr - l); vs += (d[(y * w + l) * 4 + c] * (1 - t) + d[(y * w + rr) * 4 + c] * t) * wh; vw += wh; }
+      else if (l >= 0 || rr < w) { const xx = l >= 0 ? l : rr, wh = .5 / Math.abs(xx - x); vs += d[(y * w + xx) * 4 + c] * wh; vw += wh; }
+      out[i * 4 + c] = (vw ? vs / vw : pap[x]) + gauss;
     }
-    const s = new Float32Array(w * 3), r = 6;
-    for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) { let t = 0, n = 0; for (let k = -r; k <= r; k++) { const xx = x + k; if (xx >= 0 && xx < w) { t += o[xx * 3 + c]; n++; } } s[x * 3 + c] = t / n; }
-    return s;
-  };
-  const T = band(y0 - 3), B = band(y1);
-  const c = document.createElement('canvas'); c.width = w; c.height = h; const cx = c.getContext('2d'), im = cx.createImageData(w, h), px = im.data;
-  for (let y = 0; y < h; y++) { const t = h > 1 ? y / (h - 1) : 0; for (let x = 0; x < w; x++) { const k = (y * w + x) * 4, nz = (Math.random() - .5) * 4; for (let ch = 0; ch < 3; ch++) px[k + ch] = T[x * 3 + ch] * (1 - t) + B[x * 3 + ch] * t + nz; px[k + 3] = 255; } }
-  cx.putImageData(im, 0, 0); return c.toDataURL('image/jpeg', .9);
+  }
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
+  const lh = lb[3] - lb[1];
+  return { canvas: c, ink, blur: clamp(soft / Math.max(1, core) * lh * .012, .3, 1.8) };
+}
+// Escribe el texto nuevo dentro del parche, con la misma nitidez y grano que la foto.
+const bgCache = new Map();
+async function renderLine(an, v, font, k, color) {
+  if (!bgCache.has(an.bgPatch)) bgCache.set(an.bgPatch, await imgOf(an.bgPatch));
+  const bg = bgCache.get(an.bgPatch), c = document.createElement('canvas'); c.width = bg.width; c.height = bg.height;
+  const x = c.getContext('2d'); x.drawImage(bg, 0, 0);
+  if (v) {
+    await ensureFont(font);
+    const px = an.fs * k * an.rw, f = px + 'px "' + fam(font) + '"';
+    x.font = f; const lb = x.measureText(v).actualBoundingBoxLeft || 0;
+    x.save(); x.filter = 'blur(' + an.blur.toFixed(2) + 'px)'; x.fillStyle = color; x.font = f;
+    x.translate(an.bx * an.rw - an.px0 + lb, an.by * an.rh - an.py0); if (an.ang) x.rotate(an.ang * Math.PI / 180);
+    x.fillText(v, 0, 0); x.restore();
+  }
+  return c.toDataURL('image/jpeg', .94);
 }
 
 /* ---------- analizar una línea: letra, tamaño, color y fondo ---------- */
@@ -191,11 +246,19 @@ async function analyse(p, line) {
     } catch { }
   } else {
     an.fonts = (await matchFont(crop, line.text, col.bgRgb || [255, 255, 255])).slice(0, 3);
-    an.font = an.fonts[0].id; an.fs = an.fonts[0].size / W;
+    const best = an.fonts[0];
+    an.font = best.id; an.fs = (best.sizeH ? best.sizeH * .7 + best.size * .3 : best.size) / W;
     an.ang = Math.atan((line.slope || 0) * p.h / p.w) * 180 / Math.PI;
-    const px = lh * .18 / W, py = lh * .28 / H;
-    an.box = [line.x0 - px, line.y0 - py, line.x1 + px, line.y1 + py];
-    an.patch = inpaint(R, [an.box[0] * W, an.box[1] * H, an.box[2] * W, an.box[3] * H], col.bgRgb || [255, 255, 255]);
+    const px = lh * .5 / W, py = lh * .35 / H;
+    // a la derecha dejamos sitio por si el texto nuevo es más largo (fuera de la línea no se toca nada)
+    an.box = [line.x0 - px, line.y0 - py, line.x1 + Math.max(px * 2.5, (line.x1 - line.x0) * .6), line.y1 + py];
+    an.box[0] = Math.max(0, an.box[0]); an.box[1] = Math.max(0, an.box[1]); an.box[2] = Math.min(1, an.box[2]); an.box[3] = Math.min(1, an.box[3]);
+    const er = eraseInk(R, [an.box[0] * W, an.box[1] * H, an.box[2] * W, an.box[3] * H], [lx, ly, lx + lw, ly + lh]);
+    an.bgPatch = er.canvas.toDataURL('image/jpeg', .95); an.color = er.ink; an.blur = er.blur;
+    an.rw = W; an.rh = H; an.px0 = Math.floor(an.box[0] * W); an.py0 = Math.floor(an.box[1] * H);
+    // el parche cubre exactamente los píxeles enteros que se han rellenado
+    an.box = [an.px0 / W, an.py0 / H, (an.px0 + er.canvas.width) / W, (an.py0 + er.canvas.height) / H];
+    an.raster = true;
   }
   return an;
 }
@@ -205,6 +268,7 @@ async function editLine(i, line, replId) {
   if (replId) { [p, n] = A.findAnn(replId); if (!n) return; i = d.pages.indexOf(p); line = n.line; }
   else p = d.pages[i];
   let an = n && n.an;
+  if (an && line.src === 'ocr' && !an.bgPatch) an = null; // cambios de la versión anterior: se vuelven a analizar
   if (!an) {
     const busy = A.toastBusy('Buscando la letra más parecida…');
     try { an = await analyse(p, line); } catch (e) { console.error(e); toast('No se pudo analizar esta línea: ' + e.message, 'warn'); return; } finally { busy(); }
@@ -214,18 +278,20 @@ async function editLine(i, line, replId) {
   const st = { v: n ? n.v : line.text, font: n ? n.font : (an.emb || an.font), k: n ? (n.k || 1) : 1, color: n ? n.color : an.color, cover: n ? n.cover !== false : true };
   const opts = (an.emb ? [[an.emb, 'Letra original del PDF']] : []).concat(Object.keys(FONTS).map(id => [id, FONTS[id].label + (id === an.font ? ' · la más parecida' : '')]));
   const lbl = id => id.startsWith('emb:') ? 'la letra original del PDF' : FONTS[id].label;
-  const why = an.emb ? 'Usamos la letra original que viene dentro del PDF.' : an.pdfName && !an.fonts ? 'El PDF usa «' + esc(an.pdfName) + '». La equivalente es ' + lbl(an.font) + '.' : an.fonts ? 'La más parecida es ' + lbl(an.font) + ' (' + Math.round(an.fonts[0].score * 100) + ' % de parecido).' : '';
+  const why = an.emb ? 'Usamos la letra original que viene dentro del PDF.' : an.pdfName && !an.fonts ? 'El PDF usa «' + esc(an.pdfName) + '». La equivalente es ' + lbl(an.font) + '.' : an.fonts ? 'La más parecida a la de la imagen es ' + lbl(an.font) + '.' : '';
   sheet('<h2>' + (n ? 'Editar el cambio' : 'Cambiar texto') + '</h2>' +
     '<figure class="fxorig"><img src="' + an.crop + '" alt="Texto original"><figcaption class="note">Original' + (line.src === 'ocr' ? ' · leído de la imagen' : '') + '</figcaption></figure>' +
     '<label class="fl">Texto nuevo<input id="fxT" value="' + esc(st.v) + '" autocomplete="off" spellcheck="true"></label>' +
-    '<div class="fxprev" id="fxP" style="background:' + an.bg + '" aria-hidden="true"><span></span></div>' +
+    (an.raster ? '<figure class="fxorig"><img id="fxImg" src="' + (n && n.patch || an.bgPatch) + '" alt="Cómo quedará"><figcaption class="note">Así quedará en la foto</figcaption></figure>' : '<div class="fxprev" id="fxP" style="background:' + an.bg + '" aria-hidden="true"><span></span></div>') +
     '<label class="fl">Letra<select id="fxF">' + opts.map(o => '<option value="' + o[0] + '"' + (o[0] === st.font ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label>' +
     '<p class="note" id="fxN" style="margin:-4px 0 0">' + why + '</p>' +
     '<div class="row" style="align-items:end"><label class="fl" style="flex:1">Tamaño<input type="range" id="fxS" min="70" max="140" value="' + Math.round(st.k * 100) + '" style="height:auto;border:0;padding:0;accent-color:var(--acc)"></label><label class="fl" style="flex:0 0 auto">Color<span class="fxcol" id="fxSw" style="background:' + st.color + '"><input type="color" id="fxC" value="' + st.color + '" aria-label="Color del texto"></span></label></div>' +
-    '<label class="fxtgl"><input type="checkbox" id="fxCov"' + (st.cover ? ' checked' : '') + '>Borrar el texto original</label>' +
+    (an.raster ? '' : '<label class="fxtgl"><input type="checkbox" id="fxCov"' + (st.cover ? ' checked' : '') + '>Borrar el texto original</label>') +
     '<div class="row">' + (n ? '<button class="btn s" id="fxDel">' + I('trash', 'width:18px;height:18px') + 'Deshacer cambio</button>' : '') + '<button class="btn p" id="fxOk">' + I('check', 'width:18px;height:18px') + 'Aplicar</button></div>', s => {
       const T = s.querySelector('#fxT'), F = s.querySelector('#fxF'), P = s.querySelector('#fxP span'), N = s.querySelector('#fxN'), mc = document.createElement('canvas').getContext('2d');
+      const im = s.querySelector('#fxImg'); let rt = 0, rq = 0;
       const paint = () => {
+        if (im) { clearTimeout(rt); rt = setTimeout(async () => { const q = ++rq, u = await renderLine(an, T.value, st.font, st.k, st.color); if (q === rq) im.src = u; }, 90); return; }
         P.textContent = T.value || ' '; P.style.fontFamily = '"' + fam(st.font) + '"'; P.style.color = st.color;
         mc.font = '26px "' + fam(st.font) + '"'; const room = (P.parentElement.clientWidth || 300) - 30, w = mc.measureText(T.value).width;
         P.style.fontSize = Math.max(11, Math.min(26 * st.k, w ? 26 * room / w : 26)).toFixed(1) + 'px';
@@ -242,14 +308,16 @@ async function editLine(i, line, replId) {
       F.addEventListener('change', () => { st.font = F.value; ensureFont(st.font).then(check); });
       s.querySelector('#fxS').addEventListener('input', e => { st.k = e.target.value / 100; paint(); });
       s.querySelector('#fxC').addEventListener('input', e => { st.color = e.target.value; s.querySelector('#fxSw').style.background = st.color; paint(); });
-      s.querySelector('#fxCov').addEventListener('change', e => { st.cover = e.target.checked; });
+      const cov = s.querySelector('#fxCov'); if (cov) cov.addEventListener('change', e => { st.cover = e.target.checked; });
       check(); setTimeout(() => { T.focus(); T.select(); }, 60);
       T.addEventListener('keydown', e => { if (e.key === 'Enter') s.querySelector('#fxOk').click(); });
       const del = s.querySelector('#fxDel');
       if (del) del.onclick = () => confirmar('¿Deshacer este cambio?', 'Volverá a verse el texto original «' + esc(line.text) + '».', 'Deshacer cambio', () => { closeSheet(); removeAnn(n.id); });
-      s.querySelector('#fxOk').onclick = () => {
+      s.querySelector('#fxOk').onclick = async () => {
         const keep = { ...an }; delete keep.fk;
-        const data = { t: 'repl', v: st.v, font: st.font, alt: an.font, fs: an.fs * st.k, k: st.k, color: st.color, bg: an.bg, patch: an.patch || null, cover: st.cover, x0: an.box[0], y0: an.box[1], x1: an.box[2], y1: an.box[3], bx: an.bx, by: an.by, ang: an.ang || 0, line: { text: line.text, x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, bx: line.bx, by: line.by, slope: line.slope || 0, src: line.src, ub: line.ub || null }, an: keep };
+        // en fotos el texto nuevo va pintado dentro de la imagen (mismo grano y nitidez que el original)
+        const patch = an.raster ? await renderLine(an, st.v, st.font, st.k, st.color) : null;
+        const data = { t: 'repl', v: st.v, font: st.font, alt: an.font, fs: an.fs * st.k, k: st.k, color: st.color, bg: an.bg, patch, raster: !!an.raster, cover: an.raster ? true : st.cover, x0: an.box[0], y0: an.box[1], x1: an.box[2], y1: an.box[3], bx: an.bx, by: an.by, ang: an.ang || 0, line: { text: line.text, x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, bx: line.bx, by: line.by, slope: line.slope || 0, src: line.src, ub: line.ub || null }, an: keep };
         if (n) { A.snap(); Object.assign(n, data); A.save(); } else A.addAnn(i, data);
         if (d.tag !== 'firmado') d.tag = 'editado';
         closeSheet(); A.render(); toast(n ? 'Cambio actualizado' : 'Texto cambiado con ' + lbl(st.font), 'ok', ['Deshacer', A.undo]);
@@ -434,7 +502,7 @@ export async function drawOnCanvas(x, p, W, H) {
   for (const n of p.ann || []) {
     if (n.t !== 'repl') continue;
     if (n.cover !== false) { if (n.patch) x.drawImage(await imgOf(n.patch), n.x0 * W, n.y0 * H, (n.x1 - n.x0) * W, (n.y1 - n.y0) * H); else { x.fillStyle = n.bg || '#fff'; x.fillRect(n.x0 * W, n.y0 * H, (n.x1 - n.x0) * W, (n.y1 - n.y0) * H); } }
-    if (n.v) { await ensureFont(n.font); x.save(); x.translate(n.bx * W, n.by * H); if (n.ang) x.rotate(n.ang * Math.PI / 180); x.font = n.fs * W + 'px "' + fam(n.font) + '"'; x.fillStyle = n.color || '#000'; x.fillText(n.v, 0, 0); x.restore(); }
+    if (n.v && !n.raster) { await ensureFont(n.font); x.save(); x.translate(n.bx * W, n.by * H); if (n.ang) x.rotate(n.ang * Math.PI / 180); x.font = n.fs * W + 'px "' + fam(n.font) + '"'; x.fillStyle = n.color || '#000'; x.fillText(n.v, 0, 0); x.restore(); }
   }
   x.fillStyle = '#000';
   for (const n of p.ann || []) if (n.t === 'redact') x.fillRect(n.x / 100 * W, n.y / 100 * H, n.w / 100 * W, n.h / 100 * H);
