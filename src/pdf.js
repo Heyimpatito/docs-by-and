@@ -6,6 +6,7 @@ import fontkit from '@cantoo/fontkit';
 import { fontBytes, FONTS } from './fonts.js';
 const FONT_OK = id => !!FONTS[id];
 import { getBlob } from './db.js';
+import { removeTextIn } from './pdfclean.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const BASE = import.meta.env.BASE_URL;
@@ -96,7 +97,7 @@ export async function pageLines(fileKey, n) {
     const st = tc.styles[it.fontName] || {};
     let font = null; try { font = page.commonObjs.get(it.fontName); } catch { }
     const asc = st.ascent || .8, desc = Math.abs(st.descent || -.2);
-    items.push({ str: it.str, x: t[4], y: t[5], w: it.width, fh, asc, desc, fontRef: it.fontName,
+    items.push({ str: it.str, x: t[4], y: t[5], w: it.width, fh, asc, desc, fontRef: it.fontName, ux0: it.transform[4], ux1: it.transform[4] + it.width, uy: it.transform[5], uh: Math.hypot(it.transform[2], it.transform[3]),
       name: font?.name || st.fontFamily || '', fallback: font?.fallbackName || st.fontFamily || '', bold: !!(font?.bold || font?.black), italic: !!font?.italic });
   }
   // agrupar en líneas
@@ -104,10 +105,10 @@ export async function pageLines(fileKey, n) {
   const lines = [];
   for (const it of items) {
     const l = lines.find(l => Math.abs(l.y - it.y) < it.fh * .35 && it.x >= l.x1 - it.fh * .6 && it.x - l.x1 < it.fh * 2.2 && Math.abs(l.fh - it.fh) < it.fh * .25 && l.fontRef === it.fontRef);
-    if (l) { l.str += (it.x - l.x1 > it.fh * .12 && !/\s$/.test(l.str) ? ' ' : '') + it.str; l.x1 = Math.max(l.x1, it.x + it.w); }
+    if (l) { l.str += (it.x - l.x1 > it.fh * .12 && !/\s$/.test(l.str) ? ' ' : '') + it.str; l.x1 = Math.max(l.x1, it.x + it.w); l.ux0 = Math.min(l.ux0, it.ux0); l.ux1 = Math.max(l.ux1, it.ux1); }
     else lines.push({ ...it, x1: it.x + it.w });
   }
-  return { W, H, lines: lines.map(l => ({ text: l.str.replace(/\s+$/, ''), x0: l.x / W, x1: l.x1 / W, y0: (l.y - l.fh * l.asc) / H, y1: (l.y + l.fh * l.desc) / H, bx: l.x / W, by: l.y / H, fs: l.fh / W, name: l.name, fallback: l.fallback, bold: l.bold, italic: l.italic, fontRef: l.fontRef })) };
+  return { W, H, lines: lines.map(l => ({ text: l.str.replace(/\s+$/, ''), x0: l.x / W, x1: l.x1 / W, y0: (l.y - l.fh * l.asc) / H, y1: (l.y + l.fh * l.desc) / H, bx: l.x / W, by: l.y / H, fs: l.fh / W, name: l.name, fallback: l.fallback, bold: l.bold, italic: l.italic, fontRef: l.fontRef, ub: [l.ux0, l.uy - l.uh * l.desc, l.ux1, l.uy + l.uh * l.asc] })) };
 }
 
 // Bytes de la letra incrustada en el PDF (tal como la prepara pdf.js), si está disponible.
@@ -151,6 +152,9 @@ async function rasterPage(p, pxWidth) {
 }
 const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
 const inside = (l, rs) => rs.some(r => l.x0 < r.x + r.w && l.x1 > r.x && l.y0 < r.y + r.h && l.y1 > r.y);
+// el centro de la línea cae en una zona de texto cambiado
+const under = (l, rs) => rs.some(r => { const cx = (l.x0 + l.x1) / 2, cy = (l.y0 + l.y1) / 2; return cx > r.x && cx < r.x + r.w && cy > r.y && cy < r.y + r.h; });
+const ocrWords = (p, hide) => p.ocr ? p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]).filter(w => !hide({ x0: w.b[0], y0: w.b[1], x1: w.b[2], y1: w.b[3] })) : [];
 
 // opts: { compress: 'none'|'light'|'strong', password: '' }
 export async function exportPdf(d, opts = {}) {
@@ -212,6 +216,8 @@ export async function exportPdf(d, opts = {}) {
     const anns = p.ann || [];
     const redacts = anns.filter(n => n.t === 'redact').map(n => ({ x: n.x / 100, y: n.y / 100, w: n.w / 100, h: n.h / 100 }));
     const raster = redacts.length || opts.compress === 'strong';
+    const covers = anns.filter(n => n.t === 'repl' && n.cover !== false).map(n => ({ x: n.x0, y: n.y0, w: n.x1 - n.x0, h: n.y1 - n.y0 }));
+    const hide = l => inside(l, redacts) || under(l, covers);
     if (raster) {
       const strong = opts.compress === 'strong';
       const c = await rasterPage(p, strong ? Math.min(1240, p.w * 1.55) : Math.min(2480, p.w * 2.8));
@@ -222,15 +228,18 @@ export async function exportPdf(d, opts = {}) {
       page.drawImage(im, { x: 0, y: 0, width: p.w, height: p.h });
       // conservar el texto buscable, salvo lo tachado
       let words = [];
-      if (p.type === 'pdf') { try { const pl = await pageLines(p.file, p.n); words = pl.lines.filter(l => !inside(l, redacts)).map(l => ({ t: l.text, b: [l.x0, l.y0, l.x1, l.y1] })); } catch { } }
-      if (p.ocr) words = words.concat(p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]).filter(w => !inside({ x0: w.b[0], y0: w.b[1], x1: w.b[2], y1: w.b[3] }, redacts)));
+      if (p.type === 'pdf') { try { const pl = await pageLines(p.file, p.n); words = pl.lines.filter(l => !hide(l)).map(l => ({ t: l.text, b: [l.x0, l.y0, l.x1, l.y1] })); } catch { } }
+      words = words.concat(ocrWords(p, hide));
       invisible(page, words, p.w, p.h);
     } else if (p.type === 'pdf') {
       const src = await getSrc(p.file);
       [page] = await out.copyPages(src, [p.n]);
       out.addPage(page);
       r0 = ((page.getRotation().angle % 360) + 360) % 360;
-      if (p.ocr) invisible(page, p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]), page.getWidth(), page.getHeight());
+      // quitar del PDF el texto original que el usuario ha cambiado
+      const ubs = anns.filter(n => n.t === 'repl' && n.cover !== false && n.line && n.line.ub).map(n => n.line.ub);
+      if (ubs.length) { try { removeTextIn(out, page, ubs); } catch (e) { console.warn('No se pudo quitar el texto original', e); } }
+      if (p.ocr) invisible(page, ocrWords(p, hide), page.getWidth(), page.getHeight());
     } else if (p.type === 'img') {
       page = out.addPage([p.w, p.h]);
       let im;
@@ -239,7 +248,7 @@ export async function exportPdf(d, opts = {}) {
         im = await embedBytes(new Uint8Array(await (await toBlob(c, .66)).arrayBuffer()));
       } else im = await embedImg(p.blob);
       page.drawImage(im, { x: 0, y: 0, width: p.w, height: p.h });
-      if (p.ocr) invisible(page, p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]), p.w, p.h);
+      if (p.ocr) invisible(page, ocrWords(p, hide), p.w, p.h);
     } else {
       page = out.addPage([p.w, p.h]);
     }
@@ -248,7 +257,7 @@ export async function exportPdf(d, opts = {}) {
     for (const n of anns) {
       if (n.t === 'hl') {
         const [x, y] = mapPt(n.x / 100, (n.y + n.h) / 100, r0, W, H);
-        page.drawRectangle({ x, y, width: n.w / 100 * dW, height: n.h / 100 * dH, rotate: degrees(r0), color: rgb(1, .84, .04), opacity: .45, blendMode: BlendMode.Multiply });
+        page.drawRectangle({ x, y, width: n.w / 100 * dW, height: n.h / 100 * dH, rotate: degrees(r0), color: n.c ? hex(n.c) : rgb(1, .84, .04), opacity: .45, blendMode: BlendMode.Multiply });
       } else if (n.t === 'pen') {
         const pts = n.pts.map(q => mapPt(q[0] / 100, q[1] / 100, r0, W, H));
         const path = pts.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(2) + ' ' + (H - q[1]).toFixed(2)).join(' ');
@@ -264,8 +273,8 @@ export async function exportPdf(d, opts = {}) {
         n.v.split('\n').forEach((line, i) => {
           const top = n.y / 100 * dH + size * (1.2 * i + 0.95);
           const [x, y] = mapPt(n.x / 100, top / dH, r0, W, H);
-          try { page.drawText(line, { x, y, size, font, color: hex(TXT_COLOR), rotate: degrees(r0) }); }
-          catch { page.drawText(line.replace(/[^\x20-\x7EÀ-ÿ€]/g, '?'), { x, y, size, font, color: hex(TXT_COLOR), rotate: degrees(r0) }); }
+          try { page.drawText(line, { x, y, size, font, color: hex(n.c || TXT_COLOR), rotate: degrees(r0) }); }
+          catch { page.drawText(line.replace(/[^\x20-\x7EÀ-ÿ€]/g, '?'), { x, y, size, font, color: hex(n.c || TXT_COLOR), rotate: degrees(r0) }); }
         });
       } else if (n.t === 'repl') {
         // Tapar el texto original y escribir el nuevo con la letra elegida.
@@ -279,7 +288,16 @@ export async function exportPdf(d, opts = {}) {
           const [x, y] = mapPt(n.bx, n.by, r0, W, H);
           const o = { x, y, size: n.fs * dW, color: hex(n.color || '#000000'), rotate: degrees(r0 - (n.ang || 0)) };
           // si la letra original del PDF falla al incrustarse, usamos la equivalente
-          try { page.drawText(n.v, { ...o, font: await getFont(n.font) }); }
+          try {
+            const font = await getFont(n.font);
+            if (!n.font.startsWith('emb:')) page.drawText(n.v, { ...o, font });
+            else {
+              // las letras sacadas del PDF a veces no traen el espacio: escribimos palabra a palabra
+              const alt = await getFont(n.alt && FONT_OK(n.alt) ? n.alt : 'arimo-400-normal'), sw = alt.widthOfTextAtSize(' ', o.size);
+              const th = (r0 - (n.ang || 0)) * Math.PI / 180; let adv = 0;
+              for (const w of n.v.split(' ')) { if (w) page.drawText(w, { ...o, x: x + Math.cos(th) * adv, y: y + Math.sin(th) * adv, font }); adv += font.widthOfTextAtSize(w, o.size) + sw; }
+            }
+          }
           catch (e) { console.warn('Letra de reserva', e); page.drawText(n.v, { ...o, font: await getFont(n.alt && FONT_OK(n.alt) ? n.alt : 'arimo-400-normal') }); }
         }
       }

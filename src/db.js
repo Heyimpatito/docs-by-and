@@ -15,7 +15,7 @@ export async function listDocs() {
 export const getDoc = id => get(id, docsStore);
 export const putDoc = d => set(d.id, d, docsStore);
 export async function deleteDoc(d) {
-  const blobs = new Set([d.file, ...d.pages.map(p => p.blob)].filter(Boolean));
+  const blobs = new Set([d.file, ...d.pages.map(p => p.blob), ...d.pages.map(p => p.orig)].filter(Boolean));
   for (const b of blobs) await del(b, blobStore);
   await del(d.id, docsStore);
 }

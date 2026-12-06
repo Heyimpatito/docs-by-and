@@ -16,3 +16,5 @@
 .fxpw{display:flex;flex-direction:column;gap:8px}
 .fxpw[hidden]{display:none}
 .fxwarn{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:12px;background:var(--sig-soft);color:var(--sig-ink)}
+.fxcol{position:relative;display:block;width:52px;height:48px;border-radius:12px;box-shadow:inset 0 0 0 1.5px rgba(0,0,0,.12),0 0 0 1.5px var(--line)}
+.fxcol input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0;margin:0}

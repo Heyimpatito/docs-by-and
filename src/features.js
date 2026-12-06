@@ -221,16 +221,27 @@ async function editLine(i, line, replId) {
     '<div class="fxprev" id="fxP" style="background:' + an.bg + '" aria-hidden="true"><span></span></div>' +
     '<label class="fl">Letra<select id="fxF">' + opts.map(o => '<option value="' + o[0] + '"' + (o[0] === st.font ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label>' +
     '<p class="note" id="fxN" style="margin:-4px 0 0">' + why + '</p>' +
-    '<div class="row" style="align-items:end"><label class="fl" style="flex:1">Tamaño<input type="range" id="fxS" min="70" max="140" value="' + Math.round(st.k * 100) + '" style="height:auto;border:0;padding:0;accent-color:var(--acc)"></label><label class="fl" style="flex:0 0 96px">Color<input type="color" id="fxC" value="' + st.color + '" style="padding:4px;height:48px"></label></div>' +
+    '<div class="row" style="align-items:end"><label class="fl" style="flex:1">Tamaño<input type="range" id="fxS" min="70" max="140" value="' + Math.round(st.k * 100) + '" style="height:auto;border:0;padding:0;accent-color:var(--acc)"></label><label class="fl" style="flex:0 0 auto">Color<span class="fxcol" id="fxSw" style="background:' + st.color + '"><input type="color" id="fxC" value="' + st.color + '" aria-label="Color del texto"></span></label></div>' +
     '<label class="fxtgl"><input type="checkbox" id="fxCov"' + (st.cover ? ' checked' : '') + '>Borrar el texto original</label>' +
     '<div class="row">' + (n ? '<button class="btn s" id="fxDel">' + I('trash', 'width:18px;height:18px') + 'Deshacer cambio</button>' : '') + '<button class="btn p" id="fxOk">' + I('check', 'width:18px;height:18px') + 'Aplicar</button></div>', s => {
-      const T = s.querySelector('#fxT'), F = s.querySelector('#fxF'), P = s.querySelector('#fxP span'), N = s.querySelector('#fxN');
-      const paint = () => { P.textContent = T.value || ' '; P.style.fontFamily = '"' + fam(st.font) + '"'; P.style.color = st.color; P.style.fontSize = Math.round(26 * st.k) + 'px'; };
-      const check = () => { if (st.font.startsWith('emb:') && !covers(fk, T.value)) { st.font = an.font; F.value = st.font; N.textContent = 'La letra original del PDF no trae todos estos caracteres. Usamos ' + lbl(an.font) + ', la más parecida.'; ensureFont(st.font).then(paint); } paint(); };
+      const T = s.querySelector('#fxT'), F = s.querySelector('#fxF'), P = s.querySelector('#fxP span'), N = s.querySelector('#fxN'), mc = document.createElement('canvas').getContext('2d');
+      const paint = () => {
+        P.textContent = T.value || ' '; P.style.fontFamily = '"' + fam(st.font) + '"'; P.style.color = st.color;
+        mc.font = '26px "' + fam(st.font) + '"'; const room = (P.parentElement.clientWidth || 300) - 30, w = mc.measureText(T.value).width;
+        P.style.fontSize = Math.max(11, Math.min(26 * st.k, w ? 26 * room / w : 26)).toFixed(1) + 'px';
+      };
+      const N0 = N.innerHTML;
+      // aviso si el texto nuevo es bastante más largo que el hueco original
+      const fits = () => { mc.font = an.fs * st.k * 1000 + 'px "' + fam(st.font) + '"'; return mc.measureText(T.value).width <= (an.box[2] - an.box[0]) * 1000 * 1.04; };
+      const check = () => {
+        if (st.font.startsWith('emb:') && !covers(fk, T.value)) { st.font = an.font; F.value = st.font; ensureFont(st.font).then(check); N.textContent = 'La letra original del PDF no trae todos estos caracteres. Usamos ' + lbl(an.font) + ', la más parecida.'; return paint(); }
+        N.innerHTML = fits() ? N0 : N0 + ' <b style="color:var(--sig-ink)">El texto nuevo es más largo que el original y puede tapar lo que hay a la derecha.</b>';
+        paint();
+      };
       T.addEventListener('input', () => { st.v = T.value; check(); });
       F.addEventListener('change', () => { st.font = F.value; ensureFont(st.font).then(check); });
       s.querySelector('#fxS').addEventListener('input', e => { st.k = e.target.value / 100; paint(); });
-      s.querySelector('#fxC').addEventListener('input', e => { st.color = e.target.value; paint(); });
+      s.querySelector('#fxC').addEventListener('input', e => { st.color = e.target.value; s.querySelector('#fxSw').style.background = st.color; paint(); });
       s.querySelector('#fxCov').addEventListener('change', e => { st.cover = e.target.checked; });
       check(); setTimeout(() => { T.focus(); T.select(); }, 60);
       T.addEventListener('keydown', e => { if (e.key === 'Enter') s.querySelector('#fxOk').click(); });
@@ -238,7 +249,7 @@ async function editLine(i, line, replId) {
       if (del) del.onclick = () => confirmar('¿Deshacer este cambio?', 'Volverá a verse el texto original «' + esc(line.text) + '».', 'Deshacer cambio', () => { closeSheet(); removeAnn(n.id); });
       s.querySelector('#fxOk').onclick = () => {
         const keep = { ...an }; delete keep.fk;
-        const data = { t: 'repl', v: st.v, font: st.font, alt: an.font, fs: an.fs * st.k, k: st.k, color: st.color, bg: an.bg, patch: an.patch || null, cover: st.cover, x0: an.box[0], y0: an.box[1], x1: an.box[2], y1: an.box[3], bx: an.bx, by: an.by, ang: an.ang || 0, line: { text: line.text, x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, bx: line.bx, by: line.by, slope: line.slope || 0, src: line.src }, an: keep };
+        const data = { t: 'repl', v: st.v, font: st.font, alt: an.font, fs: an.fs * st.k, k: st.k, color: st.color, bg: an.bg, patch: an.patch || null, cover: st.cover, x0: an.box[0], y0: an.box[1], x1: an.box[2], y1: an.box[3], bx: an.bx, by: an.by, ang: an.ang || 0, line: { text: line.text, x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, bx: line.bx, by: line.by, slope: line.slope || 0, src: line.src, ub: line.ub || null }, an: keep };
         if (n) { A.snap(); Object.assign(n, data); A.save(); } else A.addAnn(i, data);
         if (d.tag !== 'firmado') d.tag = 'editado';
         closeSheet(); A.render(); toast(n ? 'Cambio actualizado' : 'Texto cambiado con ' + lbl(st.font), 'ok', ['Deshacer', A.undo]);
@@ -301,7 +312,7 @@ export function after(t) {
 }
 
 /* ---------- exportar ---------- */
-const mb = b => (b / 1048576).toLocaleString('es-ES', { maximumFractionDigits: b < 1048576 ? 2 : 1 }) + ' MB';
+const mb = b => b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : (b / 1048576).toLocaleString('es-ES', { maximumFractionDigits: 1 }) + ' MB';
 async function originalSize(d) {
   const keys = new Set([d.file, ...d.pages.map(p => p.file || p.blob)].filter(Boolean)); let s = 0;
   for (const k of keys) { const b = await db.getBlob(k); s += b ? b.size : 0; }
