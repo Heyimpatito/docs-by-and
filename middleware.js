@@ -3,7 +3,7 @@ import { next } from '@vercel/functions';
 import { readSession, getCookie, COOKIE } from './lib/session.js';
 
 export const config = {
-  matcher: ['/((?!api/|assets/|pdfjs/|acceso|icon-|favicon-|apple-touch-icon|manifest\\.webmanifest|favicon).*)'],
+  matcher: ['/((?!api/|assets/|pdfjs/|fonts/|tesseract/|acceso|icon-|favicon-|apple-touch-icon|manifest\\.webmanifest|favicon).*)'],
 };
 
 export default async function middleware(request) {

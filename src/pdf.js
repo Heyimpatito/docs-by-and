@@ -1,14 +1,15 @@
 // Lectura (pdf.js) y exportación (pdf-lib). Todo ocurre en el navegador.
 import * as pdfjs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, StandardFonts, rgb, degrees, BlendMode, PDFTextField, PDFCheckBox } from 'pdf-lib';
-import fontkit from '@pdf-lib/fontkit';
-import caveatUrl from '@fontsource/caveat/files/caveat-latin-600-normal.woff?url';
+import { PDFDocument, StandardFonts, rgb, degrees, BlendMode, PDFTextField, PDFCheckBox, pushGraphicsState, popGraphicsState, setTextRenderingMode, setCharacterSqueeze, TextRenderingMode } from '@cantoo/pdf-lib';
+import fontkit from '@cantoo/fontkit';
+import { fontBytes, FONTS } from './fonts.js';
+const FONT_OK = id => !!FONTS[id];
 import { getBlob } from './db.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const BASE = import.meta.env.BASE_URL;
-const OPTS = { cMapUrl: BASE + 'pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: BASE + 'pdfjs/standard_fonts/' };
+const OPTS = { cMapUrl: BASE + 'pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: BASE + 'pdfjs/standard_fonts/', fontExtraProperties: true };
 
 const cache = new Map(); // fileKey -> Promise<PDFDocumentProxy>
 export function loadPdf(fileKey) {
@@ -79,6 +80,43 @@ export async function renderPdfPage(fileKey, n, canvas, cssWidth) {
   await task.promise;
 }
 
+// Líneas de texto de una página con su posición, tamaño y letra (todo en fracciones del tamaño visible).
+export async function pageLines(fileKey, n) {
+  const doc = await loadPdf(fileKey);
+  const page = await doc.getPage(n + 1);
+  const vp = page.getViewport({ scale: 1 });
+  await page.getOperatorList(); // carga las letras en commonObjs
+  const tc = await page.getTextContent();
+  const W = vp.width, H = vp.height, items = [];
+  for (const it of tc.items) {
+    if (!it.str || !it.str.trim()) continue;
+    const t = pdfjs.Util.transform(vp.transform, it.transform);
+    const fh = Math.hypot(t[2], t[3]), ang = Math.atan2(t[1], t[0]) * 180 / Math.PI;
+    if (Math.abs(ang) > 1) continue; // de momento solo texto horizontal
+    const st = tc.styles[it.fontName] || {};
+    let font = null; try { font = page.commonObjs.get(it.fontName); } catch { }
+    const asc = st.ascent || .8, desc = Math.abs(st.descent || -.2);
+    items.push({ str: it.str, x: t[4], y: t[5], w: it.width, fh, asc, desc, fontRef: it.fontName,
+      name: font?.name || st.fontFamily || '', fallback: font?.fallbackName || st.fontFamily || '', bold: !!(font?.bold || font?.black), italic: !!font?.italic });
+  }
+  // agrupar en líneas
+  items.sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  for (const it of items) {
+    const l = lines.find(l => Math.abs(l.y - it.y) < it.fh * .35 && it.x >= l.x1 - it.fh * .6 && it.x - l.x1 < it.fh * 2.2 && Math.abs(l.fh - it.fh) < it.fh * .25 && l.fontRef === it.fontRef);
+    if (l) { l.str += (it.x - l.x1 > it.fh * .12 && !/\s$/.test(l.str) ? ' ' : '') + it.str; l.x1 = Math.max(l.x1, it.x + it.w); }
+    else lines.push({ ...it, x1: it.x + it.w });
+  }
+  return { W, H, lines: lines.map(l => ({ text: l.str.replace(/\s+$/, ''), x0: l.x / W, x1: l.x1 / W, y0: (l.y - l.fh * l.asc) / H, y1: (l.y + l.fh * l.desc) / H, bx: l.x / W, by: l.y / H, fs: l.fh / W, name: l.name, fallback: l.fallback, bold: l.bold, italic: l.italic, fontRef: l.fontRef })) };
+}
+
+// Bytes de la letra incrustada en el PDF (tal como la prepara pdf.js), si está disponible.
+export async function embeddedFont(fileKey, n, fontRef) {
+  const doc = await loadPdf(fileKey); const page = await doc.getPage(n + 1);
+  await page.getOperatorList();
+  try { const f = page.commonObjs.get(fontRef); return f && f.data && !f.isType3Font ? f.data : null; } catch { return null; }
+}
+
 export async function pageText(fileKey, n) {
   const doc = await loadPdf(fileKey);
   const page = await doc.getPage(n + 1);
@@ -101,13 +139,32 @@ function mapPt(u, v, r0, W, H) {
 
 async function bytesOfDataUrl(url) { return new Uint8Array(await (await fetch(url)).arrayBuffer()); }
 
-// Construye el PDF final con páginas, anotaciones, firmas y campos.
-export async function exportPdf(d) {
+// Construye el PDF final con páginas, anotaciones, firmas, campos y textos editados.
+// Pinta una página completa en un canvas (para tachar de verdad o comprimir fuerte).
+async function rasterPage(p, pxWidth) {
+  const c = document.createElement('canvas');
+  if (p.type === 'pdf') { await renderPdfPage(p.file, p.n, c, pxWidth / Math.min(window.devicePixelRatio || 1, 2.5)); return c; }
+  c.width = Math.round(pxWidth); c.height = Math.round(pxWidth * p.h / p.w);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  if (p.type === 'img') { const b = await getBlob(p.blob); const bm = await createImageBitmap(b); x.drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close(); }
+  return c;
+}
+const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
+const inside = (l, rs) => rs.some(r => l.x0 < r.x + r.w && l.x1 > r.x && l.y0 < r.y + r.h && l.y1 > r.y);
+
+// opts: { compress: 'none'|'light'|'strong', password: '' }
+export async function exportPdf(d, opts = {}) {
   const out = await PDFDocument.create();
   out.registerFontkit(fontkit);
   const helv = await out.embedFont(StandardFonts.Helvetica);
-  let caveat = null;
-  const getCaveat = async () => caveat || (caveat = await out.embedFont(await (await fetch(caveatUrl)).arrayBuffer()));
+  const fontCache = new Map();
+  const getFont = async id => {
+    if (!fontCache.has(id)) fontCache.set(id, (async () => {
+      const buf = id.startsWith('emb:') ? await (await getBlob(id.slice(4))).arrayBuffer() : await fontBytes(id === 'hand' ? 'caveat-600-normal' : id);
+      return out.embedFont(buf, { subset: true });
+    })());
+    return fontCache.get(id);
+  };
   const srcs = new Map();
   const getSrc = async key => {
     if (!srcs.has(key)) {
@@ -130,31 +187,65 @@ export async function exportPdf(d) {
     return srcs.get(key);
   };
   const imgCache = new Map();
+  const embedBytes = async bytes => (bytes[0] === 0x89 && bytes[1] === 0x50) ? out.embedPng(bytes) : out.embedJpg(bytes);
   const embedImg = async src => {
     if (imgCache.has(src)) return imgCache.get(src);
     const bytes = src.startsWith('data:') ? await bytesOfDataUrl(src) : new Uint8Array(await (await getBlob(src)).arrayBuffer());
-    const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
-    const im = isPng ? await out.embedPng(bytes) : await out.embedJpg(bytes);
-    imgCache.set(src, im); return im;
+    const im = await embedBytes(bytes); imgCache.set(src, im); return im;
+  };
+  // Texto invisible (para poder buscar y copiar) sobre páginas que son imagen.
+  const invisible = (page, words, dW, dH) => {
+    if (!words.length) return;
+    page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.Invisible));
+    for (const w of words) {
+      const t = w.t.replace(/[^\x20-\x7E\xA0-\xFF€]/g, ' ').trim(); if (!t) continue;
+      const h = (w.b[3] - w.b[1]) * dH, size = Math.max(1, h * .82), tw = helv.widthOfTextAtSize(t, size);
+      const want = (w.b[2] - w.b[0]) * dW;
+      page.pushOperators(setCharacterSqueeze(Math.max(10, Math.min(400, tw ? want / tw * 100 : 100))));
+      try { page.drawText(t, { x: w.b[0] * dW, y: dH - w.b[3] * dH + h * .18, size, font: helv }); } catch { }
+    }
+    page.pushOperators(setCharacterSqueeze(100), popGraphicsState());
   };
 
   for (const p of d.pages) {
     let page, r0 = 0;
-    if (p.type === 'pdf') {
+    const anns = p.ann || [];
+    const redacts = anns.filter(n => n.t === 'redact').map(n => ({ x: n.x / 100, y: n.y / 100, w: n.w / 100, h: n.h / 100 }));
+    const raster = redacts.length || opts.compress === 'strong';
+    if (raster) {
+      const strong = opts.compress === 'strong';
+      const c = await rasterPage(p, strong ? Math.min(1240, p.w * 1.55) : Math.min(2480, p.w * 2.8));
+      const x = c.getContext('2d'); x.fillStyle = '#000';
+      for (const r of redacts) x.fillRect(r.x * c.width, r.y * c.height, r.w * c.width, r.h * c.height);
+      const im = await embedBytes(new Uint8Array(await (await toBlob(c, strong ? .55 : .85)).arrayBuffer()));
+      page = out.addPage([p.w, p.h]);
+      page.drawImage(im, { x: 0, y: 0, width: p.w, height: p.h });
+      // conservar el texto buscable, salvo lo tachado
+      let words = [];
+      if (p.type === 'pdf') { try { const pl = await pageLines(p.file, p.n); words = pl.lines.filter(l => !inside(l, redacts)).map(l => ({ t: l.text, b: [l.x0, l.y0, l.x1, l.y1] })); } catch { } }
+      if (p.ocr) words = words.concat(p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]).filter(w => !inside({ x0: w.b[0], y0: w.b[1], x1: w.b[2], y1: w.b[3] }, redacts)));
+      invisible(page, words, p.w, p.h);
+    } else if (p.type === 'pdf') {
       const src = await getSrc(p.file);
       [page] = await out.copyPages(src, [p.n]);
       out.addPage(page);
       r0 = ((page.getRotation().angle % 360) + 360) % 360;
+      if (p.ocr) invisible(page, p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]), page.getWidth(), page.getHeight());
     } else if (p.type === 'img') {
       page = out.addPage([p.w, p.h]);
-      const im = await embedImg(p.blob);
+      let im;
+      if (opts.compress === 'light') {
+        const c = await rasterPage(p, Math.min(1600, p.w * 2.2));
+        im = await embedBytes(new Uint8Array(await (await toBlob(c, .66)).arrayBuffer()));
+      } else im = await embedImg(p.blob);
       page.drawImage(im, { x: 0, y: 0, width: p.w, height: p.h });
+      if (p.ocr) invisible(page, p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]), p.w, p.h);
     } else {
       page = out.addPage([p.w, p.h]);
     }
     const { width: W, height: H } = page.getSize();
     const dW = r0 % 180 ? H : W, dH = r0 % 180 ? W : H; // tamaño tal como se ve
-    for (const n of p.ann || []) {
+    for (const n of anns) {
       if (n.t === 'hl') {
         const [x, y] = mapPt(n.x / 100, (n.y + n.h) / 100, r0, W, H);
         page.drawRectangle({ x, y, width: n.w / 100 * dW, height: n.h / 100 * dH, rotate: degrees(r0), color: rgb(1, .84, .04), opacity: .45, blendMode: BlendMode.Multiply });
@@ -165,19 +256,32 @@ export async function exportPdf(d) {
       } else if (n.t === 'sig' || n.t === 'img') {
         const im = await embedImg(n.src);
         const w = n.w / 100 * dW, h = w * im.height / im.width;
-        const hv = h / dH; // alto en fracción de pantalla
-        const [x, y] = mapPt(n.x / 100, n.y / 100 + hv, r0, W, H);
+        const [x, y] = mapPt(n.x / 100, n.y / 100 + h / dH, r0, W, H);
         page.drawImage(im, { x, y, width: w, height: h, rotate: degrees(r0) });
       } else if (n.t === 'txt' && n.v && n.v.trim()) {
-        const font = n.f === 'hand' ? await getCaveat() : helv;
+        const font = n.f === 'hand' ? await getFont('hand') : helv;
         const size = TXT_K * dW * (n.s || 1);
-        const lines = n.v.split('\n');
-        lines.forEach((line, i) => {
+        n.v.split('\n').forEach((line, i) => {
           const top = n.y / 100 * dH + size * (1.2 * i + 0.95);
           const [x, y] = mapPt(n.x / 100, top / dH, r0, W, H);
           try { page.drawText(line, { x, y, size, font, color: hex(TXT_COLOR), rotate: degrees(r0) }); }
           catch { page.drawText(line.replace(/[^\x20-\x7EÀ-ÿ€]/g, '?'), { x, y, size, font, color: hex(TXT_COLOR), rotate: degrees(r0) }); }
         });
+      } else if (n.t === 'repl') {
+        // Tapar el texto original y escribir el nuevo con la letra elegida.
+        if (n.cover !== false) {
+          const cw = (n.x1 - n.x0) * dW, ch = (n.y1 - n.y0) * dH;
+          const [x, y] = mapPt(n.x0, n.y1, r0, W, H);
+          if (n.patch) page.drawImage(await embedImg(n.patch), { x, y, width: cw, height: ch, rotate: degrees(r0) });
+          else page.drawRectangle({ x, y, width: cw, height: ch, color: hex(n.bg || '#ffffff'), rotate: degrees(r0) });
+        }
+        if (n.v) {
+          const [x, y] = mapPt(n.bx, n.by, r0, W, H);
+          const o = { x, y, size: n.fs * dW, color: hex(n.color || '#000000'), rotate: degrees(r0 - (n.ang || 0)) };
+          // si la letra original del PDF falla al incrustarse, usamos la equivalente
+          try { page.drawText(n.v, { ...o, font: await getFont(n.font) }); }
+          catch (e) { console.warn('Letra de reserva', e); page.drawText(n.v, { ...o, font: await getFont(n.alt && FONT_OK(n.alt) ? n.alt : 'arimo-400-normal') }); }
+        }
       }
     }
     if (p.rot) page.setRotation(degrees((r0 + p.rot) % 360));
@@ -185,7 +289,8 @@ export async function exportPdf(d) {
   out.setTitle(d.name.replace(/\.pdf$/i, ''));
   out.setProducer('docs by and');
   out.setCreator('docs by and');
-  return out.save();
+  if (opts.password) out.encrypt({ userPassword: opts.password, ownerPassword: opts.password, permissions: { printing: 'highResolution', copying: true, modifying: true, annotating: true, fillingForms: true } });
+  return out.save({ useObjectStreams: true });
 }
 
 // Primera página como miniatura (dataURL JPEG pequeño).
