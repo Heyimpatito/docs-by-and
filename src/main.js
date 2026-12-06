@@ -15,6 +15,7 @@ const PDF = () => import('./pdf.js');
 import { loadImage, warp, applyFilter, FILTERS, canvasToBlob, autoCorners, rotateCanvas } from './scan.js';
 import { cameraSupported, cameraOn, startCamera, stopCamera, torchSupported, setTorch, grabFrame, coverMap } from './camera.js';
 import { cropImage, rotateDataUrl } from './imgedit.js';
+import * as FX from './features.js';
 import { lockAvailable, lockEnabled, enableLock, disableLock, unlockWithDevice } from './lock.js';
 
 const V = $('#view');
@@ -65,7 +66,7 @@ async function makeThumb(d) {
 /* ---------- importar archivos ---------- */
 const fileIn = $('#fileIn'), scanIn = $('#scanIn'), sigIn = $('#sigIn'), galIn = $('#galIn');
 let fileMode = 'open';
-function pick(mode, accept = 'application/pdf,image/*', multiple = true) { fileMode = mode; fileIn.accept = accept; fileIn.multiple = multiple; fileIn.click(); }
+function pick(mode, accept = 'application/pdf,image/*,.docx', multiple = true) { fileMode = mode; fileIn.accept = accept; fileIn.multiple = multiple; fileIn.click(); }
 
 async function imageToPage(file) {
   let blob = file;
@@ -98,12 +99,13 @@ async function annImage(file) {
 const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
 
 async function importFiles(files) {
+  files = await FX.convertWord(files);
   if (!files.length) return;
   const busy = toastBusy('Abriendo ' + (files.length > 1 ? files.length + ' archivos…' : '«' + files[0].name + '»…'));
   try {
     const pdfs = files.filter(isPdf), imgs = files.filter(f => !isPdf(f) && /^image\//.test(f.type || 'image/'));
     const rest = files.filter(f => !isPdf(f) && !/^image\//.test(f.type));
-    if (rest.length && !pdfs.length && !imgs.length) { toast(/\.docx?$/i.test(rest[0].name) ? 'Los archivos de Word llegan pronto. De momento abre PDF o fotos.' : 'No se pudo abrir este tipo de archivo. Prueba con PDF o una foto.', 'warn'); return; }
+    if (rest.length && !pdfs.length && !imgs.length) { toast('No se pudo abrir este tipo de archivo. Prueba con PDF, Word o una foto.', 'warn'); return; }
     let first = null;
     for (const f of pdfs) {
       try {
@@ -112,7 +114,7 @@ async function importFiles(files) {
         await makeThumb(d); await db.putDoc(d); first = first || d;
       } catch (e) {
         console.error(e);
-        brokenSheet(f.name, e);
+        if (/password/i.test(e && (e.name + e.message))) FX.unlockPdf(f); else brokenSheet(f.name, e);
         return;
       }
     }
@@ -232,13 +234,13 @@ function vCard(w) {
 
 /* ---------- herramientas y ajustes ---------- */
 const TOOLS = [
-  ['Editar', 'acc', [['Añadir texto', 'editar:text', 'text'], ['Añadir imagen', 'editar:img', 'img'], ['Editar texto del PDF', 'soon', 'edit'], ['Clonar texto de una foto', 'soon', 'photo']]],
+  ['Editar', 'acc', [['Añadir texto', 'editar:text', 'text'], ['Añadir imagen', 'editar:img', 'img'], ['Editar texto del PDF', 'editar:edit', 'edit'], ['Clonar texto de una foto', 'editar:edit', 'photo'], ['Reconocer texto (OCR)', 'leer:ocr', 'scan']]],
   ['Firmar y rellenar', 'sig', [['Firmar un documento', 'rellenar:sig', 'sign'], ['Rellenar formulario', 'rellenar:fill', 'form'], ['Fecha de hoy', 'rellenar:date', 'cal'], ['Iniciales', 'rellenar:init', 'text']]],
   ['Anotar', 'ok', [['Resaltar', 'anotar:hl', 'hl'], ['Dibujar a mano', 'anotar:pen', 'pen']]],
   ['Escanear', 'acc', [['Documento', '#escanear:Documento', 'scan'], ['Carnet (2 caras)', '#escanear:Carnet', 'idc'], ['Libro (2 páginas)', '#escanear:Libro', 'book'], ['Pizarra', '#escanear:Pizarra', 'board']]],
   ['Páginas', 'ok', [['Organizar páginas', 'paginas:', 'pages'], ['Unir documentos', 'paginas:merge', 'merge']]],
-  ['Convertir', 'n', [['Fotos a PDF', 'conv:img2pdf', 'pdfimg'], ['PDF a imagen', 'conv:pdf2img', 'img'], ['PDF a Word', 'soon', 'word'], ['Comprimir', 'soon', 'zip']]],
-  ['Proteger', 'n', [['Contraseña', 'soon', 'lock'], ['Tachar datos', 'soon', 'redact']]]
+  ['Convertir', 'n', [['Fotos a PDF', 'conv:img2pdf', 'pdfimg'], ['PDF a imagen', 'conv:pdf2img', 'img'], ['PDF a Word', 'conv:pdf2word', 'word'], ['Word a PDF', 'conv:word2pdf', 'word'], ['Comprimir', 'conv:compress', 'zip']]],
+  ['Proteger', 'n', [['Contraseña', 'prot:password', 'lock'], ['Tachar datos', 'anotar:redact', 'redact']]]
 ];
 function sigsBlock() {
   return '<section class="grp"><h2>Mis firmas</h2><div class="sigrow">' + S.sigs.map((u, i) => '<div class="sigc"><img src="' + u + '" alt="Firma ' + (i + 1) + '"><button class="ibtn" aria-label="Borrar firma ' + (i + 1) + '" data-delsig="' + i + '">' + I('trash', 'width:16px;height:16px') + '</button></div>').join('') +
@@ -260,16 +262,16 @@ function vAjustes() {
 
 /* ---------- editor ---------- */
 const SUBS = {
-  leer: [['search', 'Buscar', 'search'], ['copy', 'Copiar texto', 'copy'], ['share', 'Compartir', 'share']],
-  editar: [['text', 'Añadir texto', 'text'], ['img', 'Imagen', 'img']],
-  anotar: [['hl', 'Resaltar', 'hl'], ['pen', 'Lápiz', 'pen'], ['clear', 'Quitar anotaciones', 'trash']],
+  leer: [['search', 'Buscar', 'search'], ['copy', 'Copiar texto', 'copy'], ['ocr', 'Reconocer texto', 'scan'], ['share', 'Compartir', 'share']],
+  editar: [['edit', 'Cambiar texto', 'edit'], ['text', 'Añadir texto', 'text'], ['img', 'Imagen', 'img']],
+  anotar: [['hl', 'Resaltar', 'hl'], ['pen', 'Lápiz', 'pen'], ['redact', 'Tachar', 'redact'], ['clear', 'Quitar anotaciones', 'trash']],
   rellenar: [['fill', 'Campos', 'form'], ['sig', 'Mi firma', 'sign'], ['date', 'Fecha de hoy', 'cal'], ['init', 'Iniciales', 'text']],
   paginas: [['pages', 'Organizar páginas', 'pages']]
 };
-const HELP = { text: 'Toca en la página donde quieras escribir.', hl: 'Arrastra sobre la página para resaltar.', pen: 'Dibuja con el dedo o el ratón.', sig: 'Toca la página donde quieras la firma. Después puedes moverla y cambiar su tamaño.', date: 'Toca donde quieras poner la fecha de hoy.', init: 'Toca donde quieras poner tus iniciales.', imgp: 'Toca la página para colocar la imagen.', fill: 'Escribe en las casillas marcadas en amarillo.' };
+const HELP = { text: 'Toca en la página donde quieras escribir.', hl: 'Arrastra sobre la página para resaltar.', pen: 'Dibuja con el dedo o el ratón.', sig: 'Toca la página donde quieras la firma. Después puedes moverla y cambiar su tamaño.', date: 'Toca donde quieras poner la fecha de hoy.', init: 'Toca donde quieras poner tus iniciales.', imgp: 'Toca la página para colocar la imagen.', fill: 'Escribe en las casillas marcadas en amarillo.', edit: 'Toca una línea marcada para cambiarla. Escribimos con la misma letra del documento.', redact: 'Arrastra sobre lo que quieras tachar. Al exportar se borra de verdad.' };
 const PLACING = ['text', 'hl', 'pen', 'sig', 'date', 'init', 'imgp'];
 // Barra única del editor. «Más» enseña todo lo que hay en SUBS, agrupado.
-const BAR = [['text', 'Texto', 'text'], ['sig', 'Firmar', 'sign'], ['img', 'Imagen', 'img'], ['hl', 'Resaltar', 'hl'], ['pen', 'Lápiz', 'pen'], ['fill', 'Campos', 'form'], ['pages', 'Páginas', 'pages'], ['more', 'Más', 'grid']];
+const BAR = [['text', 'Texto', 'text'], ['edit', 'Editar texto', 'edit'], ['sig', 'Firmar', 'sign'], ['img', 'Imagen', 'img'], ['hl', 'Resaltar', 'hl'], ['pen', 'Lápiz', 'pen'], ['fill', 'Campos', 'form'], ['pages', 'Páginas', 'pages'], ['more', 'Más', 'grid']];
 const GROUPS = { leer: 'Documento', editar: 'Editar', anotar: 'Anotar', rellenar: 'Rellenar y firmar', paginas: 'Páginas' };
 const INKS = [['#0F2A6B', 'Azul tinta'], ['#17181C', 'Negro'], ['#C62B12', 'Rojo']];
 const HLS = [['#FFD60A', 'Amarillo'], ['#7CE38B', 'Verde'], ['#FF9EC4', 'Rosa']];
@@ -364,7 +366,7 @@ function pageBox(p, i) {
   const flds = (p.type === 'pdf' && p.file === S.d.file ? S.d.fields.filter(f => f.page === p.n) : []);
   return '<div class="pwrap" style="' + wrap + '"><div class="page" data-p="' + i + '" style="' + pst + '"><div class="pbg" data-pid="' + p.id + '"></div>' +
     (flds.length ? '<div class="fields">' + flds.map(f => fieldHTML(f, a)).join('') + '</div>' : '') +
-    '<div class="ov" style="pointer-events:' + (PLACING.includes(S.tool) ? 'auto;cursor:crosshair;touch-action:none' : 'none') + '"><canvas class="pen"></canvas>' + (p.ann || []).map(annHTML).join('') + '</div></div><div class="pfoot"><span class="pnum">' + (i + 1) + ' de ' + S.d.pages.length + '</span><span class="pacts"><button data-pact="rot:' + i + '" aria-label="Girar la página ' + (i + 1) + '">' + I('rot') + '</button>' + (p.type === 'img' ? '<button data-pact="crop:' + i + '" aria-label="Recortar la página ' + (i + 1) + '">' + I('crop') + '</button>' : '') + '<button data-pact="more:' + i + '" aria-label="Más acciones de la página ' + (i + 1) + '">' + I('more') + '</button></span></div></div>';
+    FX.pageLayers(p, i) + '<div class="ov" style="pointer-events:' + (PLACING.includes(S.tool) ? 'auto;cursor:crosshair;touch-action:none' : 'none') + '"><canvas class="pen"></canvas>' + (p.ann || []).map(annHTML).join('') + '</div></div><div class="pfoot"><span class="pnum">' + (i + 1) + ' de ' + S.d.pages.length + '</span><span class="pacts"><button data-pact="rot:' + i + '" aria-label="Girar la página ' + (i + 1) + '">' + I('rot') + '</button>' + (p.type === 'img' ? '<button data-pact="crop:' + i + '" aria-label="Recortar la página ' + (i + 1) + '">' + I('crop') + '</button>' : '') + '<button data-pact="more:' + i + '" aria-label="Más acciones de la página ' + (i + 1) + '">' + I('more') + '</button></span></div></div>';
 }
 function fieldHTML(f, a) {
   const v = S.d.values[f.name] ?? f.value;
@@ -445,7 +447,7 @@ function addAnn(pi, n) { snap(); n.id = ++nid; (S.d.pages[pi].ann = S.d.pages[pi
 const findAnn = id => { for (const p of S.d.pages) { const n = (p.ann || []).find(a => a.id === id); if (n) return [p, n]; } return []; };
 
 function bindEditor() {
-  mountPages(); drawPens();
+  mountPages(); drawPens(); FX.mount();
   const d = S.d;
   document.querySelectorAll('[data-field]').forEach(inp => {
     const set = () => { d.values[inp.dataset.field] = inp.type === 'checkbox' ? inp.checked : inp.value; if (d.tag === 'formulario' || d.tag === 'pdf') d.tag = 'formulario'; save(); };
@@ -866,16 +868,13 @@ function editCard(id, fresh) {
 }
 
 /* ---------- exportar ---------- */
-async function buildPdf() {
-  const busy = toastBusy('Preparando el PDF…');
-  try { const bytes = await (await PDF()).exportPdf(S.d); return new File([bytes], S.d.name.replace(/\.pdf$/i, '') + '.pdf', { type: 'application/pdf' }); }
+async function buildPdf(opts) {
+  const busy = toastBusy(opts && opts.compress === 'strong' ? 'Comprimiendo el PDF…' : 'Preparando el PDF…');
+  try { const bytes = await (await PDF()).exportPdf(S.d, opts); return new File([bytes], S.d.name.replace(/\.pdf$/i, '') + '.pdf', { type: 'application/pdf' }); }
   catch (e) { console.error(e); toast('No se pudo crear el PDF: ' + e.message, 'warn'); return null; }
   finally { busy(); }
 }
-function exportSheet() {
-  const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] }));
-  sheet('<h2>Exportar</h2><p class="note" style="margin:0;font-size:14px">PDF con todo lo que has añadido. Sin marcas de agua y sin límites.</p><div class="row"><button class="btn p" data-act="dl">' + I('down') + 'Descargar PDF</button>' + (canShare ? '<button class="btn s" data-act="sh">' + I('share') + 'Compartir</button>' : '') + '</div><button class="btn g" data-act="dlimg">' + I('img') + 'Descargar páginas como imágenes</button>');
-}
+function exportSheet() { FX.exportSheet(); }
 async function pagesToImages(d) {
   const busy = toastBusy('Creando imágenes…'), files = [];
   try {
@@ -891,6 +890,7 @@ async function pagesToImages(d) {
         if (n.t === 'sig' || n.t === 'img') { const im = await loadImage(n.src), w2 = n.w / 100 * W; x.drawImage(im, n.x / 100 * W, n.y / 100 * H, w2, w2 * im.naturalHeight / im.naturalWidth); }
         if (n.t === 'txt') { const sz = TXT_K * W * (n.s || 1); x.fillStyle = n.c || '#0F2A6B'; x.font = (n.f === 'hand' ? '600 ' + sz * 1.15 + 'px Caveat' : sz + 'px Helvetica, Arial, sans-serif'); n.v.split('\n').forEach((l, j) => x.fillText(l, n.x / 100 * W, n.y / 100 * H + sz * (1.2 * j + .95))); }
       }
+      await FX.drawOnCanvas(x, p, W, H);
       let out = c;
       if (p.rot) { out = document.createElement('canvas'); const odd = p.rot % 180; out.width = odd ? H : W; out.height = odd ? W : H; const o = out.getContext('2d'); o.translate(out.width / 2, out.height / 2); o.rotate(p.rot * Math.PI / 180); o.drawImage(c, -W / 2, -H / 2); }
       files.push(new File([await canvasToBlob(out, 'image/jpeg', .9)], d.name.replace(/\.pdf$/i, '') + (d.pages.length > 1 ? '-' + (i + 1) : '') + '.jpg', { type: 'image/jpeg' }));
@@ -931,7 +931,7 @@ async function render() {
       const d = await db.getDoc(id); loadingDoc = null;
       if (!d) { V.innerHTML = v404(); return; }
       S.d = d; d.values = d.values || {}; d.fields = d.fields || []; S.undo = []; S.tool = null; S.place = null; S.selId = null; S.tab = 'leer'; canvases.clear(); thumbs.clear();
-      if (S.after) { S.tab = S.after.tab || 'leer'; const t = S.after.tool; S.after = null; if (t === 'sig') setTimeout(sigPick, 200); else if (t === 'pdf2img') setTimeout(() => pagesToImages(d), 300); else if (t === 'merge') setTimeout(() => pick('merge'), 200); else if (t && t !== 'fill') S.tool = t; else if (t === 'fill' && !d.fields.length) setTimeout(() => toast('Este documento no tiene campos de formulario. Usa «Añadir texto» para escribir donde quieras.'), 300); }
+      if (S.after) { S.tab = S.after.tab || 'leer'; const t = S.after.tool; S.after = null; if (t === 'sig') setTimeout(sigPick, 200); else if (t === 'pdf2img') setTimeout(() => pagesToImages(d), 300); else if (t === 'merge') setTimeout(() => pick('merge'), 200); else if (FX.after(t)) { } else if (t && t !== 'fill') S.tool = t; else if (t === 'fill' && !d.fields.length) setTimeout(() => toast('Este documento no tiene campos de formulario. Usa «Añadir texto» para escribir donde quieras.'), 300); }
       if ((location.hash || '').slice(1) !== h) return;
     }
     if (m[1] === 'doc') { V.innerHTML = vEditor(S.d); bindEditor(); }
@@ -974,6 +974,8 @@ document.addEventListener('click', async e => {
     if (v === 'soon') { toast((ds.soon || 'Esta herramienta') + ' llega en una próxima versión.'); return; }
     if (v.startsWith('#escanear')) { S.sc = newScan(v.split(':')[1]); location.hash = 'escanear'; return; }
     if (v === 'conv:img2pdf') { pick('open', 'image/*'); return; }
+    if (v === 'conv:word2pdf') { pick('open', '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document'); return; }
+    if (['conv:pdf2word', 'conv:compress', 'prot:password', 'leer:ocr'].includes(v)) { chooseDoc('leer', v.split(':')[1]); return; }
     if (v === 'conv:pdf2img') { chooseDoc('leer', 'pdf2img'); return; }
     const [tab, tool] = v.split(':');
     if (tab === 'paginas') { S.after = null; chooseDoc('paginas', tool || null); return; }
@@ -1054,6 +1056,7 @@ function sub(s) {
   S.selId = null;
   if (s === 'more') return moreSheet();
   if (s === 'search') return searchSheet();
+  if (s === 'ocr') return FX.ocrDoc();
   if (s === 'copy') return copyText();
   if (s === 'share') return (async () => { const f = await buildPdf(); if (!f) return; if (navigator.canShare && navigator.canShare({ files: [f] })) navigator.share({ files: [f], title: f.name }).catch(() => { }); else { download(f, f.name); toast('Tu navegador no permite compartir. Lo hemos descargado.'); } })();
   if (s === 'clear') { const n = count(d); if (!n) { toast('No hay anotaciones'); return; } confirmar('¿Quitar todas las anotaciones?', 'Se quitarán ' + n + (n > 1 ? ' elementos' : ' elemento') + ' que añadiste a este documento, firmas incluidas.', 'Quitar todo', () => { snap(); d.pages.forEach(p => p.ann = []); save(); render(); toast('Anotaciones quitadas', 'ok', ['Deshacer', undo]); }); return; }
@@ -1067,12 +1070,16 @@ function undo() { const u = S.undo.pop(); if (!u || !S.d) return; S.selId = null
 function copy(t) { try { navigator.clipboard.writeText(t).then(() => toast('Copiado'), () => toast('No se pudo copiar')); } catch { toast('No se pudo copiar'); } }
 async function docText() {
   const out = [];
-  for (const p of S.d.pages) out.push(p.type === 'pdf' ? await (await PDF()).pageText(p.file, p.n).catch(() => '') : '');
+  for (const p of S.d.pages) {
+    let t = p.type === 'pdf' ? await (await PDF()).pageText(p.file, p.n).catch(() => '') : '';
+    if (!t.trim() && p.ocr) t = p.ocr.lines.map(l => l.text).join('\n');
+    out.push(t);
+  }
   return out;
 }
 async function copyText() {
   const tx = (await docText()).join('\n\n').trim();
-  if (!tx) { toast(S.d.kind === 'pdf' ? 'Este PDF no tiene texto seleccionable (puede ser una imagen escaneada).' : 'Las fotos aún no tienen texto reconocido. El OCR llega pronto.'); return; }
+  if (!tx) { FX.offerOcr(); return; }
   copy(tx);
 }
 function searchSheet() {
@@ -1120,6 +1127,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && cam
 document.addEventListener('visibilitychange', () => { if (document.hidden) S.hiddenAt = Date.now(); else if (S.unlocked && Date.now() - (S.hiddenAt || 0) > 5 * 60000) { S.unlocked = false; if (/archivos|tarjeta/.test(location.hash)) render(); } });
 let rsT, rsW = innerWidth; addEventListener('resize', () => { clearTimeout(rsT); rsT = setTimeout(() => { if (Math.abs(innerWidth - rsW) < 24) return; rsW = innerWidth; if ($('#cam')) return; if (S.d && /^#doc/.test(location.hash) && !(document.activeElement && document.activeElement.isContentEditable)) { canvases.clear(); render(); } }, 300); });
 
+FX.init({ S, save, render, snap, addAnn, findAnn, pt, undo, toastBusy, buildPdf, pagesToImages, importFiles });
 (async () => {
   [S.sigs, S.wallet, S.theme, S.read] = await Promise.all([db.kvGet('sigs', []), db.kvGet('wallet', []), db.kvGet('theme', ''), db.kvGet('read', [])]);
   applyTheme(); render();

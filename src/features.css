@@ -1,0 +1,20 @@
+/* Capas de texto cambiado, tachados y modo edición */
+.fxs{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.fx{position:absolute;inset:0;z-index:2;pointer-events:none}
+.fx-redact{pointer-events:auto;touch-action:none;cursor:crosshair}
+.fx .eline{position:absolute;pointer-events:auto;border:0;padding:0;margin:0;background:rgba(255,214,10,.26);box-shadow:inset 0 -2px 0 rgba(232,69,31,.55);border-radius:2px;cursor:text;transition:background .15s}
+.fx .eline.on{background:rgba(232,69,31,.08);box-shadow:inset 0 0 0 1.5px var(--acc)}
+.fx .eline:hover,.fx .eline:focus-visible{background:rgba(255,214,10,.55);outline:2px solid var(--acc);outline-offset:1px}
+.fx .ered{position:absolute;pointer-events:auto;border:0;padding:0;background:transparent;box-shadow:0 0 0 2px var(--acc);cursor:pointer}
+.fx .redraw{position:absolute;background:rgba(0,0,0,.78);box-shadow:0 0 0 2px var(--acc)}
+.fxorig{margin:0;display:flex;flex-direction:column;gap:4px}
+.fxorig img{width:100%;max-height:84px;object-fit:contain;background:#fff;border-radius:12px;border:1px solid var(--line)}
+.fxprev{min-height:60px;border-radius:12px;border:1px solid var(--line);display:flex;align-items:center;padding:8px 14px;overflow:hidden;white-space:pre}
+.fxprev span{line-height:1.2}
+.fxtgl{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;min-height:44px;cursor:pointer}
+.fxtgl input{width:22px;height:22px;margin:0;accent-color:var(--acc);flex:none}
+.fxpw{display:flex;flex-direction:column;gap:8px}
+.fxpw[hidden]{display:none}
+.fxwarn{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:12px;background:var(--sig-soft);color:var(--sig-ink)}
+.fxcol{position:relative;display:block;width:52px;height:48px;border-radius:12px;box-shadow:inset 0 0 0 1.5px rgba(0,0,0,.12),0 0 0 1.5px var(--line)}
+.fxcol input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;padding:0;margin:0}
