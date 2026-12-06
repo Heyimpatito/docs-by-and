@@ -81,30 +81,46 @@ const hex = c => '#' + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toSt
 /* ---------- elegir la letra más parecida a una línea de una foto ---------- */
 const CANDIDATES = ['arimo-400-normal', 'arimo-700-normal', 'tinos-400-normal', 'tinos-700-normal', 'carlito-400-normal', 'carlito-700-normal', 'cousine-400-normal', 'cousine-700-normal', 'courier-prime-400-normal', 'courier-prime-700-normal', 'caveat-600-normal'];
 
-// crop: canvas con la línea (ya enderezada), text: lo que dice, bgRgb: color del papel.
-// Devuelve [{id, score, size}] ordenado; size en px del recorte para que el ancho coincida.
-export async function matchFont(crop, text, bgRgb) {
+// crop: canvas con la línea (ya enderezada), text: lo que dice.
+// Compara la línea con cada letra del catálogo pintada encima (correlación de la tinta) y
+// premia que alto y ancho cuadren a la vez, que es lo que distingue una familia de otra.
+// Devuelve [{id, score, size, sizeH}] ordenado; tamaños en px del recorte.
+export async function matchFont(crop, text) {
   await loadFonts(CANDIDATES);
-  const W = 320, H = Math.max(12, Math.round(crop.height * W / crop.width));
-  const ref = mask(crop, W, H, bgRgb);
+  const W = 360, H = Math.max(16, Math.round(crop.height * W / crop.width));
+  const ref = coverage(crop, W, H);
+  if (ref.right <= ref.left || ref.bottom <= ref.top) return CANDIDATES.map(id => ({ id, score: 0, size: crop.height * .8, sizeH: crop.height * .8 }));
   const tw = document.createElement('canvas'); tw.width = W; tw.height = H; const tc = tw.getContext('2d', { willReadFrequently: true });
+  const blur = Math.max(.4, ref.soft * W / crop.width);
   const out = [];
   for (const id of CANDIDATES) {
-    tc.font = '100px ' + cssFamily(id);
-    const m = tc.measureText(text), size = 100 * W / Math.max(1, m.width);
-    const asc = (m.actualBoundingBoxAscent || 70) * size / 100, desc = (m.actualBoundingBoxDescent || 20) * size / 100;
-    // escala vertical: altura de tinta del texto frente a la del recorte
-    tc.clearRect(0, 0, W, H); tc.fillStyle = '#fff'; tc.fillRect(0, 0, W, H); tc.fillStyle = '#000'; tc.font = size + 'px ' + cssFamily(id);
-    const inkH = asc + desc, base = H * (ref.top + (ref.bottom - ref.top) * asc / Math.max(1, inkH));
-    tc.fillText(text, -(m.actualBoundingBoxLeft || 0) * size / 100, base);
-    const cand = mask(tw, W, H, [255, 255, 255]);
-    // parecido: intersección / unión, penalizando que la altura no cuadre
-    let inter = 0, uni = 0; for (let i = 0; i < ref.m.length; i++) { const a = ref.m[i], b = cand.m[i]; if (a && b) inter++; if (a || b) uni++; }
-    const hRatio = inkH / Math.max(1, (ref.bottom - ref.top) * H);
-    const score = (uni ? inter / uni : 0) * Math.exp(-Math.abs(Math.log(hRatio)) * 1.2);
-    out.push({ id, score, size: size * crop.width / W });
+    tc.filter = 'none'; tc.font = '100px ' + cssFamily(id);
+    const m = tc.measureText(text), bl = m.actualBoundingBoxLeft || 0, br = m.actualBoundingBoxRight || m.width, asc = m.actualBoundingBoxAscent || 70, desc = m.actualBoundingBoxDescent || 20;
+    const size = 100 * (ref.right - ref.left) / Math.max(1, bl + br), sizeH = 100 * (ref.bottom - ref.top) / Math.max(1, asc + desc);
+    tc.clearRect(0, 0, W, H); tc.fillStyle = '#fff'; tc.fillRect(0, 0, W, H);
+    tc.filter = 'blur(' + blur.toFixed(2) + 'px)'; tc.fillStyle = '#000'; tc.font = size + 'px ' + cssFamily(id);
+    tc.fillText(text, ref.left + bl * size / 100, ref.top + asc * size / 100);
+    const cd = tc.getImageData(0, 0, W, H).data;
+    let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0; const n = W * H;
+    for (let i = 0; i < n; i++) { const a = ref.c[i], b = 1 - cd[i * 4] / 255; sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b; }
+    const cov = sab / n - sa * sb / n / n, va = saa / n - (sa / n) ** 2, vb = sbb / n - (sb / n) ** 2;
+    const corr = va > 0 && vb > 0 ? cov / Math.sqrt(va * vb) : 0;
+    const score = Math.max(0, corr) * Math.exp(-Math.abs(Math.log(sizeH / size)) * 2.2);
+    out.push({ id, score, size: size * crop.width / W, sizeH: sizeH * crop.width / W });
   }
   return out.sort((a, b) => b.score - a.score);
+}
+// Cuánta tinta hay en cada píxel (0 papel, 1 tinta) y dónde empieza y acaba.
+function coverage(src, W, H) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(src, 0, 0, W, H); const d = x.getImageData(0, 0, W, H).data, n = W * H, L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = .299 * d[i * 4] + .587 * d[i * 4 + 1] + .114 * d[i * 4 + 2];
+  const sorted = Float32Array.from(L).sort(), paper = sorted[Math.floor(n * .9)], ink = sorted[Math.floor(n * .02)], span = Math.max(20, paper - ink);
+  const cv = new Float32Array(n); let mid = 0, full = 0;
+  for (let i = 0; i < n; i++) { const v = Math.max(0, Math.min(1, (paper - L[i]) / span)); cv[i] = v; if (v > .85) full++; else if (v > .2) mid++; }
+  let left = W, right = 0, top = H, bottom = 0;
+  for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) if (cv[y * W + xx] > .5) { if (xx < left) left = xx; if (xx > right) right = xx; if (y < top) top = y; if (y > bottom) bottom = y; }
+  return { c: cv, left, right: right + 1, top, bottom: bottom + 1, soft: Math.min(2.5, mid / Math.max(1, full)) };
 }
 function mask(src, W, H, bg) {
   const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true });

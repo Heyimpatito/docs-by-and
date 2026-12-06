@@ -154,7 +154,9 @@ const toBlob = (c, q) => new Promise(r => c.toBlob(r, 'image/jpeg', q));
 const inside = (l, rs) => rs.some(r => l.x0 < r.x + r.w && l.x1 > r.x && l.y0 < r.y + r.h && l.y1 > r.y);
 // el centro de la línea cae en una zona de texto cambiado
 const under = (l, rs) => rs.some(r => { const cx = (l.x0 + l.x1) / 2, cy = (l.y0 + l.y1) / 2; return cx > r.x && cx < r.x + r.w && cy > r.y && cy < r.y + r.h; });
-const ocrWords = (p, hide) => p.ocr ? p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]).filter(w => !hide({ x0: w.b[0], y0: w.b[1], x1: w.b[2], y1: w.b[3] })) : [];
+const ocrWords = (p, hide) => (p.ocr ? p.ocr.lines.flatMap(l => l.words.length ? l.words : [{ t: l.text, b: l.b }]).filter(w => !hide({ x0: w.b[0], y0: w.b[1], x1: w.b[2], y1: w.b[3] })) : [])
+  // texto nuevo pintado dentro de fotos: también buscable
+  .concat((p.ann || []).filter(n => n.t === 'repl' && n.raster && n.v && n.line).map(n => ({ t: n.v, b: [n.line.x0, n.line.y0, n.line.x1, n.line.y1] })));
 
 // opts: { compress: 'none'|'light'|'strong', password: '' }
 export async function exportPdf(d, opts = {}) {
@@ -284,7 +286,7 @@ export async function exportPdf(d, opts = {}) {
           if (n.patch) page.drawImage(await embedImg(n.patch), { x, y, width: cw, height: ch, rotate: degrees(r0) });
           else page.drawRectangle({ x, y, width: cw, height: ch, color: hex(n.bg || '#ffffff'), rotate: degrees(r0) });
         }
-        if (n.v) {
+        if (n.v && !n.raster) {
           const [x, y] = mapPt(n.bx, n.by, r0, W, H);
           const o = { x, y, size: n.fs * dW, color: hex(n.color || '#000000'), rotate: degrees(r0 - (n.ang || 0)) };
           // si la letra original del PDF falla al incrustarse, usamos la equivalente
