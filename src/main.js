@@ -1,10 +1,4 @@
-import '@fontsource/gabarito/600.css';
-import '@fontsource/gabarito/700.css';
-import '@fontsource/gabarito/800.css';
-import '@fontsource/figtree/400.css';
-import '@fontsource/figtree/500.css';
-import '@fontsource/figtree/600.css';
-import '@fontsource/figtree/700.css';
+import '@fontsource-variable/newsreader/opsz.css';
 import '@fontsource/caveat/600.css';
 import './styles.css';
 import './app.css';
@@ -188,10 +182,10 @@ function vInicio() {
     (S.docs.length ? '<label class="search">' + I('search', 'color:var(--ink2)') + '<input id="q" type="search" placeholder="Buscar en tus documentos" aria-label="Buscar" value="' + esc(S.q) + '"></label>' : '') +
     (cont ? '<button class="cont" data-open="' + last.id + '"><span style="flex:1;min-width:0"><small>Sigue donde lo dejaste</small><b>' + esc(last.name) + '</b><small>' + pagesLbl(last.pages.length) + ' · ' + esc(cuando(last.updated)) + '</small></span><span class="go">Continuar</span></button>' : '') +
     '<div class="quick">' +
-    '<a href="#escanear" class="qbtn"><span class="qi" style="background:var(--acc-soft);color:var(--acc)">' + I('scan') + '</span>Escanear</a>' +
-    '<button data-act="open"><span class="qi" style="background:var(--panel2)">' + I('plus') + '</span>Abrir archivo</button>' +
-    '<button data-act="photo"><span class="qi" style="background:var(--sig-soft);color:var(--sig-ink)">' + I('photo') + '</span>Editar foto</button>' +
-    '<button data-tool="rellenar:sig"><span class="qi" style="background:var(--ok-soft);color:var(--ok)">' + I('sign') + '</span>Firmar</button></div>' +
+    '<a href="#escanear" class="qbtn"><span class="qi" style="background:var(--acc);color:var(--acc-ink);box-shadow:none">' + I('scan') + '</span>Escanear</a>' +
+    '<button data-act="open"><span class="qi">' + I('plus') + '</span>Abrir archivo</button>' +
+    '<button data-act="photo"><span class="qi">' + I('photo') + '</span>Editar foto</button>' +
+    '<button data-tool="rellenar:sig"><span class="qi">' + I('sign') + '</span>Firmar</button></div>' +
     '<div class="sec"><h2>Recientes</h2></div><div class="list grid" id="docs">' + docsHTML(S.docs) + '</div></div>';
 }
 function vError(o) { return '<div class="errv"><div class="errart" aria-hidden="true">' + I(o.ic || 'warn') + '</div><h1>' + o.t + '</h1><p>' + o.s + '</p>' + (o.code ? '<code>' + esc(o.code) + '</code>' : '') + '<div class="row" style="max-width:340px;width:100%;margin-top:8px">' + o.btns + '</div></div>'; }
@@ -386,7 +380,7 @@ function annHTML(n) {
 function vEditor(d) {
   const nf = d.fields.length, filled = d.fields.filter(f => (d.values[f.name] ?? f.value)).length;
   return '<div class="ed"><div class="edtop"><a class="ibtn" href="#inicio" aria-label="Volver">' + I('back') + '</a><div class="t"><b>' + esc(d.name) + '</b><span class="note">' + pagesLbl(d.pages.length) + '</span></div>' +
-    '<button class="ibtn" aria-label="Deshacer" data-act="undo" ' + (S.undo.length ? '' : 'disabled') + '>' + I('undo') + '</button><button class="ibtn" aria-label="Más opciones del documento" data-act="docmenu">' + I('more') + '</button><button class="btn p" style="height:44px" data-act="export">Exportar</button></div>' +
+    '<button class="ibtn" aria-label="Deshacer" data-act="undo" ' + (S.undo.length ? '' : 'disabled') + '>' + I('undo') + '</button><button class="ibtn" aria-label="Más opciones del documento" data-act="docmenu">' + I('more') + '</button><button class="btn p" data-act="export">Exportar</button></div>' +
     '<div class="dock edk">' + dockHTML() + '</div>' +
     '<div class="stage">' + (nf && filled < nf && S.tool !== 'fill' ? '<div class="banner"><span style="flex:1"><b>Este PDF tiene ' + nf + (nf === 1 ? ' campo' : ' campos') + ' para rellenar.</b> ' + (filled ? 'Llevas ' + filled + '.' : '¿Empezamos?') + '</span><button class="btn" style="height:40px;background:var(--sig);color:#17181C" data-tab="rellenar">Rellenar</button></div>' : '') +
     d.pages.map(pageBox).join('') + '</div>' +
