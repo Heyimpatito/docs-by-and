@@ -11,8 +11,8 @@
 .fxorig img{width:100%;max-height:84px;object-fit:contain;background:#fff;border-radius:12px;border:1px solid var(--line)}
 .fxprev{min-height:60px;border-radius:12px;border:1px solid var(--line);display:flex;align-items:center;padding:8px 14px;overflow:hidden;white-space:pre}
 .fxprev span{line-height:1.2}
-.fxtgl{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;min-height:44px;cursor:pointer}
-.fxtgl input{width:22px;height:22px;margin:0;accent-color:var(--acc);flex:none}
+.fxtgl{display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:600;font-size:15px;min-height:44px;cursor:pointer}
+.fxtgl input:not(.sw){width:22px;height:22px;margin:0;accent-color:var(--acc);flex:none}
 .fxpw{display:flex;flex-direction:column;gap:8px}
 .fxpw[hidden]{display:none}
 .fxwarn{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:12px;background:var(--sig-soft);color:var(--sig-ink)}

@@ -15,7 +15,9 @@ export async function listDocs() {
 export const getDoc = id => get(id, docsStore);
 export const putDoc = d => set(d.id, d, docsStore);
 export async function deleteDoc(d) {
-  const blobs = new Set([d.file, ...d.pages.map(p => p.blob), ...d.pages.map(p => p.orig)].filter(Boolean));
+  const blobs = new Set([d.file, ...d.pages.flatMap(p => [p.file, p.blob, p.orig])].filter(Boolean));
+  // una copia del documento comparte archivos con el original: no borrar lo que otro aún usa
+  for (const o of await listDocs()) if (o.id !== d.id) [o.file, ...o.pages.flatMap(p => [p.file, p.blob, p.orig])].forEach(k => blobs.delete(k));
   for (const b of blobs) await del(b, blobStore);
   await del(d.id, docsStore);
 }

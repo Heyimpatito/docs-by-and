@@ -86,6 +86,23 @@ async function linesOf(p) {
   if (!L.length && p.ocr) L = p.ocr.lines.map(ocrLine);
   lineCache.set(key, L); return L;
 }
+// Líneas de texto de una página, para ajustar el resaltado.
+export const lines = p => linesOf(p).catch(() => []);
+// Busca sin distinguir mayúsculas ni tildes. Devuelve la caja de cada resultado en fracciones de página.
+const fold = t => [...t].map(c => c.normalize('NFD')[0].toLowerCase()[0] || ' ').join('');
+export async function findText(q) {
+  const d = A.S.d, hits = [], mc = document.createElement('canvas').getContext('2d'), nq = fold(q.trim()); let text = false; mc.font = '20px Arial';
+  for (let i = 0; i < d.pages.length; i++) {
+    const p = d.pages[i], reps = (p.ann || []).filter(n => n.t === 'repl');
+    const all = (await lines(p)).filter(l => !reps.some(n => overlap(l, n.raster && n.line ? n.line : n) > .5)).concat(reps.filter(n => n.v).map(n => ({ text: n.v, x0: n.bx, x1: n.raster && n.line ? n.line.x1 : n.x1, y0: n.y0, y1: n.y1 })));
+    if (all.length) text = true;
+    all.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0).forEach(l => {
+      const cs = [...l.text], ft = fold(l.text), tw = mc.measureText(l.text).width || 1, at = n => mc.measureText(cs.slice(0, n).join('')).width / tw;
+      for (let j = ft.indexOf(nq); j >= 0; j = ft.indexOf(nq, j + nq.length)) { const a = at(j), b = at(j + nq.length); hits.push({ i, x: l.x0 + (l.x1 - l.x0) * a, w: (l.x1 - l.x0) * (b - a), y: l.y0, h: l.y1 - l.y0 }); }
+    });
+  }
+  return { hits, text };
+}
 function ocrLine(l) {
   const [x0, y0, x1, y1] = l.b, base = l.base || [x0, y1, x1, y1];
   const dx = base[2] - base[0], slope = dx ? (base[3] - base[1]) / dx : 0;
@@ -189,14 +206,14 @@ async function editLine(i, line, replId) {
   const opts = (an.emb ? [[an.emb, 'Letra original del PDF']] : []).concat(Object.keys(FONTS).map(id => [id, FONTS[id].label + (id === an.font ? ' · la más parecida' : '')]));
   const lbl = id => id.startsWith('emb:') ? 'la letra original del PDF' : FONTS[id].label;
   const why = an.emb ? 'Usamos la letra original que viene dentro del PDF.' : an.pdfName && !an.fonts ? 'El PDF usa «' + esc(an.pdfName) + '». La equivalente es ' + lbl(an.font) + '.' : an.fonts ? 'La más parecida a la de la imagen es ' + lbl(an.font) + '.' : '';
-  sheet('<h2>' + (n ? 'Editar el cambio' : 'Cambiar texto') + '</h2>' +
+  sheet('<h2>' + (n ? 'Editar el cambio' : 'Editar texto') + '</h2>' +
     '<figure class="fxorig"><img src="' + an.crop + '" alt="Texto original"><figcaption class="note">Original' + (line.src === 'ocr' ? ' · leído de la imagen' : '') + '</figcaption></figure>' +
     '<label class="fl">Texto nuevo<input id="fxT" value="' + esc(st.v) + '" autocomplete="off" spellcheck="true"></label>' +
     '<div class="fxprev" id="fxP" style="background:' + an.bg + '" aria-hidden="true"><span></span></div>' +
     '<label class="fl">Letra<select id="fxF">' + opts.map(o => '<option value="' + o[0] + '"' + (o[0] === st.font ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label>' +
     '<p class="note" id="fxN" style="margin:-4px 0 0">' + why + '</p>' +
     '<div class="row" style="align-items:end"><label class="fl" style="flex:1">Tamaño<input type="range" id="fxS" min="70" max="140" value="' + Math.round(st.k * 100) + '" style="height:auto;border:0;padding:0;accent-color:var(--acc)"></label><label class="fl" style="flex:0 0 auto">Color<span class="fxcol" id="fxSw" style="background:' + st.color + '"><input type="color" id="fxC" value="' + st.color + '" aria-label="Color del texto"></span></label></div>' +
-    '<label class="fxtgl"><input type="checkbox" id="fxCov"' + (st.cover ? ' checked' : '') + '>Borrar el texto original</label>' +
+    '<label class="fxtgl">Borrar el texto original<input type="checkbox" role="switch" class="sw" id="fxCov"' + (st.cover ? ' checked' : '') + '></label>' +
     '<div class="row">' + (n ? '<button class="btn s" id="fxDel">' + I('trash', 'width:18px;height:18px') + 'Deshacer cambio</button>' : '') + '<button class="btn p" id="fxOk">' + I('check', 'width:18px;height:18px') + 'Aplicar</button></div>', s => {
       const T = s.querySelector('#fxT'), F = s.querySelector('#fxF'), P = s.querySelector('#fxP span'), N = s.querySelector('#fxN'), mc = document.createElement('canvas').getContext('2d');
       const paint = () => {
@@ -251,7 +268,7 @@ async function editPhoto(i, p, line, n) {
   const W = R.width, H = R.height, lh = (line.y1 - line.y0) * H;
   const crop = cut(R, line.x0 * W - lh * .6, line.y0 * H - lh * .5, (line.x1 - line.x0) * W + lh * 1.2, lh * 2).toDataURL('image/jpeg', .9);
   const lbl = id => FONTS[id] ? FONTS[id].label : 'Arial / Helvetica';
-  sheet('<h2>' + (n ? 'Editar el cambio' : 'Cambiar texto') + '</h2>' +
+  sheet('<h2>' + (n ? 'Editar el cambio' : 'Editar texto') + '</h2>' +
     '<figure class="fxorig"><img src="' + crop + '" alt="Texto original"><figcaption class="note">Original · leído de la imagen</figcaption></figure>' +
     '<label class="fl">Texto nuevo<input id="fxT" value="' + esc(st.v) + '" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
     '<figure class="fxorig"><img id="fxImg" src="' + (first.preview || crop) + '" alt="Cómo quedará"><figcaption class="note">Así quedará en la foto</figcaption></figure>' +
@@ -360,15 +377,14 @@ export function exportSheet(pre = {}) {
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] }));
   const reds = d.pages.some(p => (p.ann || []).some(n => n.t === 'redact'));
   const CN = { none: 'Calidad original.', light: 'Fotos más ligeras. El texto sigue nítido.', strong: 'Lo más pequeño posible: cada página pasa a imagen comprimida y el texto se puede seguir buscando.' };
-  sheet('<h2>Exportar</h2><p class="note" style="margin:0;font-size:14px">PDF con todo lo que has añadido. Sin marcas de agua y sin límites.</p>' +
-    '<div class="fl">Tamaño del archivo<div class="seg" role="group" aria-label="Compresión">' + [['none', 'Original'], ['light', 'Ligero'], ['strong', 'Mínimo']].map(o => '<button aria-pressed="' + (st.c === o[0]) + '" data-cmp="' + o[0] + '">' + o[1] + '</button>').join('') + '</div><span class="note" id="cmpN" style="font-weight:500">' + CN[st.c] + '</span></div>' +
-    '<label class="fxtgl"><input type="checkbox" id="pwOn"' + (st.pw ? ' checked' : '') + '>' + I('lock', 'width:18px;height:18px') + 'Proteger con contraseña</label>' +
+  sheet('<div class="shead"><h2>Exportar</h2><span class="note" id="exSize"></span></div>' +
+    '<div class="seg full" role="group" aria-label="Tamaño del archivo">' + [['none', 'Original'], ['light', 'Ligero'], ['strong', 'Mínimo']].map(o => '<button aria-pressed="' + (st.c === o[0]) + '" data-cmp="' + o[0] + '">' + o[1] + '</button>').join('') + '</div><p class="note under" id="cmpN">' + CN[st.c] + '</p>' +
+    '<div class="list"><label class="doc one">' + I('lock') + '<span class="dt"><b>Proteger con contraseña</b></span><input type="checkbox" role="switch" class="sw" id="pwOn"' + (st.pw ? ' checked' : '') + '></label></div>' +
     '<div id="pwBox" class="fxpw"' + (st.pw ? '' : ' hidden') + '><input type="password" id="pw1" placeholder="Contraseña" autocomplete="new-password" aria-label="Contraseña"><input type="password" id="pw2" placeholder="Repite la contraseña" autocomplete="new-password" aria-label="Repite la contraseña"><span class="note">Pedirá esta contraseña al abrirlo. Si la olvidas no se puede recuperar.</span></div>' +
     (reds ? '<p class="note fxwarn" style="margin:0">' + I('redact', 'width:16px;height:16px') + 'Las páginas con tachados se guardan como imagen: lo tachado desaparece de verdad y no se puede copiar.</p>' : '') +
-    '<div class="row"><button class="btn p" id="exDl">' + I('down') + 'Descargar PDF</button>' + (canShare ? '<button class="btn s" id="exSh">' + I('share') + 'Compartir</button>' : '') + '</div>' +
-    '<div class="row"><button class="btn g" id="exWord">' + I('word') + 'Word (.docx)</button><button class="btn g" id="exImg">' + I('img') + 'Imágenes</button></div>' +
-    '<p class="note" id="exSize" style="margin:0"></p>', s => {
-      originalSize(d).then(b => { const el = s.querySelector('#exSize'); if (el) { st.size = b; el.textContent = 'Ahora ocupa unos ' + mb(b) + '.'; } });
+    '<div class="row"><button class="btn p" id="exDl">Descargar PDF</button>' + (canShare ? '<button class="btn s" id="exSh">Compartir</button>' : '') + '</div>' +
+    '<h3 class="gh">En otro formato</h3><div class="list"><button class="doc one" id="exWord">' + I('word') + '<span class="dt"><b>Word</b></span>' + I('right') + '</button><button class="doc one" id="exImg">' + I('img') + '<span class="dt"><b>Imágenes</b></span>' + I('right') + '</button></div>', s => {
+      originalSize(d).then(b => { const el = s.querySelector('#exSize'); if (el) { st.size = b; el.textContent = 'Ocupa ' + mb(b); } });
       s.querySelectorAll('[data-cmp]').forEach(b => b.onclick = () => { st.c = b.dataset.cmp; s.querySelectorAll('[data-cmp]').forEach(x => x.setAttribute('aria-pressed', x === b)); s.querySelector('#cmpN').textContent = CN[st.c]; });
       const pwOn = s.querySelector('#pwOn'), box = s.querySelector('#pwBox');
       pwOn.onchange = () => { st.pw = pwOn.checked; box.hidden = !st.pw; if (st.pw) s.querySelector('#pw1').focus(); };
@@ -384,8 +400,8 @@ export function exportSheet(pre = {}) {
         closeSheet();
         const f = await A.buildPdf({ compress: st.c, password }); if (!f) return;
         if (share) { navigator.share({ files: [f], title: f.name }).catch(() => { }); return; }
-        download(f, f.name); stamp('Guardado');
-        toast('PDF descargado · ' + mb(f.size) + (st.c !== 'none' && st.size ? ' (antes ' + mb(st.size) + ')' : '') + (password ? ' · con contraseña' : ''), 'ok');
+        download(f, f.name);
+        toast('PDF descargado, ' + mb(f.size) + (st.c !== 'none' && st.size ? ', antes ' + mb(st.size) : '') + (password ? ', con contraseña' : ''), 'ok');
       };
       s.querySelector('#exDl').onclick = () => go(false);
       const sh = s.querySelector('#exSh'); if (sh) sh.onclick = () => go(true);

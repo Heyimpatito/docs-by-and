@@ -1,4 +1,5 @@
 // Piezas de interfaz compartidas: iconos, avisos, hojas y confirmaciones.
+import { segs, calm } from './motion.js';
 const P = {
   back: '<path d="m15 6-6 6 6 6"/>', bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21a2 2 0 0 0 4 0"/>', warn: '<path d="M12 3 2 20h20z"/><path d="M12 10v5M12 17.6v.1"/>', info: '<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v5h1"/>', undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', plus: '<path d="M12 5v14M5 12h14"/>',
@@ -26,6 +27,18 @@ Object.assign(P, {
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   cam: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
   minus: '<path d="M5 12h14"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9.5 8h5M9.5 12h5"/>',
+  brief: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 12.5h18"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
+  heart: '<path d="M12 20s-8-4.6-8-10.4A4.4 4.4 0 0 1 12 7a4.4 4.4 0 0 1 8 2.6C20 15.4 12 20 12 20z"/>',
+  ticket: '<path d="M4 7h16v3.5a1.8 1.8 0 0 0 0 3.500V17H4v-3a1.800 1.800 0 0 0 0-3.500z"/><path d="M14 7v10"/>',
+  sort: '<path d="M7 5v14M3.500 15.500 7 19l3.500-3.500M13.500 6H21M13.500 11.500h5.500M13.500 17h3.500"/>',
+  eraser: '<path d="m8 20-4.500-4.500a1.500 1.500 0 0 1 0-2.100L13 4a1.500 1.500 0 0 1 2.100 0l5 5a1.500 1.500 0 0 1 0 2.100L11.500 20z"/><path d="M8.500 8.500l7 7M8 20h12"/>',
+  tick: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12.500 3 3 5-6.500"/>',
+  phone: '<rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/>',
+  disk: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.700 3.600 3 8 3s8-1.300 8-3V6M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3"/>',
+  shield: '<path d="M12 3 5 6v5.500c0 4.300 2.900 7.700 7 9.500 4.100-1.800 7-5.200 7-9.500V6z"/>',
+  up: '<path d="m6 15 6-6 6 6"/>', dn: '<path d="m6 9 6 6 6-6"/>',
   filter: '<circle cx="9" cy="9" r="6"/><circle cx="15" cy="15" r="6"/>',
   checks: '<path d="m2 12 5 5L17 6M12 17l1 1L23 7"/>',
   board: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 21l4-5 4 5M7 9h6M7 12h3"/>',
@@ -47,24 +60,53 @@ export function toast(m, type, act) {
 }
 export function stamp(txt) { const e = document.createElement('div'); e.className = 'stampfx'; e.setAttribute('aria-hidden', 'true'); e.innerHTML = '<span>' + esc(txt) + '</span>'; document.body.append(e); setTimeout(() => e.remove(), 1300); }
 
-export function sheet(html, onOpen) {
-  closeSheet();
-  const s = document.createElement('div'); s.className = 'scrim';
-  s.innerHTML = '<div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>' + html + '</div>';
+/* Hojas: suben desde abajo, se cierran arrastrando y devuelven el foco a donde estaba.
+   Si ya hay una abierta, la nueva la sustituye sin volver a subir. */
+let backTo = null;
+export function sheet(html, onOpen, cls) {
+  const prev = document.querySelector('.scrim'), was = prev && prev.className;
+  if (!prev || prev.classList.contains('closing')) backTo = document.activeElement;
+  document.querySelectorAll('.scrim').forEach(s => s.remove());
+  const s = document.createElement('div'); s.className = 'scrim' + (cls ? ' ' + cls : '') + (was && /alert/.test(was) === /alert/.test(cls || '') ? ' swap' : was ? ' dim' : '');
+  s.innerHTML = '<div class="sheet" role="' + (/alert/.test(cls || '') ? 'alertdialog' : 'dialog') + '" aria-modal="true" tabindex="-1"><div class="grab"></div>' + html + '</div>';
+  const box = s.firstElementChild, h = box.querySelector('h1,h2'); if (h) { h.id = h.id || 'sheet-t'; box.setAttribute('aria-labelledby', h.id); }
   s.addEventListener('click', e => { if (e.target === s) closeSheet(); });
-  document.body.append(s); onOpen && onOpen(s);
-  const f = s.querySelector('input:not([type=checkbox]):not([type=range]),button'); f && f.focus({ preventScroll: true });
+  s.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const f = [...box.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([hidden]),select,textarea,summary,[tabindex="0"]')].filter(x => x.offsetWidth); if (!f.length) return;
+    const i = f.indexOf(document.activeElement); if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+  });
+  dragToClose(s, box);
+  document.body.append(s); segs(s); onOpen && onOpen(s);
+  const f = box.querySelector('input:not([type=checkbox]):not([type=range]):not([type=file]):not([hidden])'); (f && f.offsetWidth ? f : box).focus({ preventScroll: true });
   return s;
 }
-export function closeSheet() { document.querySelectorAll('.scrim').forEach(s => s.remove()); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+function dragToClose(s, box) {
+  let g = null;
+  box.addEventListener('touchstart', e => { const t = e.touches[0]; g = e.touches.length === 1 && !e.target.closest('canvas,input,select,textarea,.nodrag') && innerWidth < 900 && !s.classList.contains('alert') ? { x: t.clientX, y: t.clientY, t: e.timeStamp, on: false } : null; }, { passive: true });
+  box.addEventListener('touchmove', e => {
+    if (!g) return; const t = e.touches[0], dy = t.clientY - g.y;
+    if (!g.on) { if (Math.abs(dy) < 7 && Math.abs(t.clientX - g.x) < 7) return; if (dy <= 0 || Math.abs(t.clientX - g.x) > dy || box.scrollTop > 0) { g = null; return; } g.on = true; g.y = t.clientY; box.style.animation = 'none'; box.style.transition = 'none'; return; }
+    if (e.cancelable) e.preventDefault(); g.v = (t.clientY - (g.ly ?? g.y)) / Math.max(1, e.timeStamp - (g.lt ?? g.t)); g.ly = t.clientY; g.lt = e.timeStamp; g.dy = Math.max(0, dy);
+    box.style.transform = 'translateY(' + g.dy + 'px)'; s.style.setProperty('--dim', 1 - Math.min(1, g.dy / box.offsetHeight));
+  }, { passive: false });
+  const end = () => { if (!g) return; const { on, dy = 0, v = 0 } = g; g = null; if (!on) return; box.style.transition = ''; if (dy > box.offsetHeight * .3 || (v > .55 && dy > 24)) closeSheet(); else { box.style.transform = ''; s.style.removeProperty('--dim'); } };
+  box.addEventListener('touchend', end); box.addEventListener('touchcancel', end);
+}
+export function closeSheet() {
+  document.querySelectorAll('.scrim:not(.closing)').forEach(s => {
+    s.classList.add('closing'); s.setAttribute('aria-hidden', 'true'); setTimeout(() => s.remove(), calm() ? 0 : 280);
+    if (backTo && backTo.isConnected && s.contains(document.activeElement)) backTo.focus({ preventScroll: true }); backTo = null;
+  });
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.scrim:not(.closing)')) { e.stopImmediatePropagation(); closeSheet(); } });
 
 // Toda acción destructiva pasa por aquí antes de ejecutarse.
 export function confirmar(t, m, label, fn) {
-  sheet('<h2>' + t + '</h2><div class="note" style="margin:0;font-size:15px;line-height:1.45">' + m + '</div><div class="row"><button class="btn s" style="flex:1" data-no>Cancelar</button><button class="btn d" style="flex:1" data-ok>' + I('trash', 'width:18px;height:18px') + esc(label) + '</button></div>', s => {
+  sheet('<h2>' + t + '</h2><div class="msg">' + m + '</div><div class="row"><button class="btn s" data-no>Cancelar</button><button class="btn d" data-ok>' + esc(label) + '</button></div>', s => {
     s.querySelector('[data-no]').onclick = closeSheet;
     s.querySelector('[data-ok]').onclick = () => { closeSheet(); fn(); };
-  });
+  }, 'alert');
 }
 
 export function pedirTexto(t, label, val, ok, btn = 'Guardar') {
