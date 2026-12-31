@@ -126,7 +126,7 @@ export async function pageText(fileKey, n) {
 }
 
 const hex = h => rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
-import { TXT_COLOR, PEN_COLOR, TXT_K, PEN_K } from './consts.js';
+import { TXT_COLOR, PEN_COLOR, TXT_K, PEN_K, strokePath } from './consts.js';
 
 // Convierte un punto de pantalla (u,v en 0..1, origen arriba-izquierda) al espacio PDF sin girar.
 function mapPt(u, v, r0, W, H) {
@@ -261,9 +261,8 @@ export async function exportPdf(d, opts = {}) {
         const [x, y] = mapPt(n.x / 100, (n.y + n.h) / 100, r0, W, H);
         page.drawRectangle({ x, y, width: n.w / 100 * dW, height: n.h / 100 * dH, rotate: degrees(r0), color: n.c ? hex(n.c) : rgb(1, .84, .04), opacity: .45, blendMode: BlendMode.Multiply });
       } else if (n.t === 'pen') {
-        const pts = n.pts.map(q => mapPt(q[0] / 100, q[1] / 100, r0, W, H));
-        const path = pts.map((q, i) => (i ? 'L' : 'M') + q[0].toFixed(2) + ' ' + (H - q[1]).toFixed(2)).join(' ');
-        page.drawSvgPath(path, { x: 0, y: H, borderColor: hex(n.c || PEN_COLOR), borderWidth: PEN_K * dW, borderLineCap: 1 });
+        const path = strokePath(n.pts, q => { const [x, y] = mapPt(q[0] / 100, q[1] / 100, r0, W, H); return [x, H - y]; });
+        page.drawSvgPath(path, { x: 0, y: H, borderColor: hex(n.c || PEN_COLOR), borderWidth: PEN_K * dW * (n.lw || 1), borderLineCap: 1 });
       } else if (n.t === 'sig' || n.t === 'img') {
         const im = await embedImg(n.src);
         const w = n.w / 100 * dW, h = w * im.height / im.width;
@@ -311,11 +310,4 @@ export async function exportPdf(d, opts = {}) {
   out.setCreator('docs by and');
   if (opts.password) out.encrypt({ userPassword: opts.password, ownerPassword: opts.password, permissions: { printing: 'highResolution', copying: true, modifying: true, annotating: true, fillingForms: true } });
   return out.save({ useObjectStreams: true });
-}
-
-// Primera página como miniatura (dataURL JPEG pequeño).
-export async function thumbOfPdf(fileKey, n = 0) {
-  const c = document.createElement('canvas');
-  await renderPdfPage(fileKey, n, c, 120);
-  return c.toDataURL('image/jpeg', .7);
 }
